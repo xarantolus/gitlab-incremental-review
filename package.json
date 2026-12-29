@@ -1,6 +1,6 @@
 {
 	"name": "gitlab-incremental-review",
-	"version": "0.1.4",
+	"version": "0.1.5",
 	"private": true,
 	"description": "Review only what changed in each GitLab file since you last marked it as viewed.",
 	"type": "module",
