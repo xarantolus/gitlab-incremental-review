@@ -33,15 +33,35 @@ setTimeout(() => {
   setTimeout(() => stream.append(document.querySelector("#streamed").content), 300);
 }, 300);`;
 
+/** The header GitLab 19.6 adds later, with tabs of its own that appear on scrolling down. */
+const STICKY_HEADER_SCRIPT = `
+setTimeout(() => {
+  const header = document.createElement("div");
+  header.className = "merge-request-sticky-header";
+  header.style = "position: fixed; top: 0; visibility: hidden; background: white";
+  header.innerHTML = '<ul class="merge-request-tabs"><li><a class="gl-link !gl-py-4" data-action="show" href="#">Overview</a></li><li class="active"><a class="gl-link !gl-py-4" data-action="diffs" href="#">Changes</a></li></ul>';
+  const tabs = document.querySelector(".merge-request-tabs");
+  document.querySelector("#js-merge-sticky-header").replaceWith(header);
+  new IntersectionObserver(([entry]) => {
+    header.style.visibility = entry.isIntersecting ? "hidden" : "visible";
+  }).observe(tabs);
+}, 300);`;
+
 /** A small stand-in for GitLab's merge request pages, answering with GitLab's shapes. */
 export async function startFakeGitlab(
 	options: {
 		root?: string;
 		rapidDiffs?: boolean;
+		stickyHeader?: boolean;
 		rewrite?: (html: string) => string;
 	} = {},
 ) {
-	const { root = "", rapidDiffs = true, rewrite = (html) => html } = options;
+	const {
+		root = "",
+		rapidDiffs = true,
+		stickyHeader = false,
+		rewrite = (html) => html,
+	} = options;
 	const versions: Files[] = [];
 	const failures = new Map<string, Failure[]>();
 	const requests: string[] = [];
@@ -101,9 +121,10 @@ export async function startFakeGitlab(
 		);
 		return `<!doctype html><html><head><title>Shop</title>
 <script>window.gon={};gon.relative_url_root="${root}";gon.current_user_id=11;</script></head>
-<body data-project-id="5"><ul class="merge-request-tabs">
-<li class="notes-tab"><a href="${mrPath}">Overview</a></li>
-<li class="diffs-tab active" data-testid="diffs-tab"><a href="${mrPath}/diffs">Changes</a></li></ul>
+<body data-project-id="5"><div class="merge-request">
+<div id="js-merge-sticky-header"></div><div class="merge-request-details"><ul class="merge-request-tabs">
+<li class="notes-tab"><a data-action="show" href="${mrPath}">Overview</a></li>
+<li class="diffs-tab active" data-testid="diffs-tab"><a data-action="diffs" href="${mrPath}/diffs">Changes</a></li></ul>
 <div id="diffs">${
 			rapidDiffs
 				? `<article data-rapid-diffs data-app-data="${escapeHtml(JSON.stringify(appData))}">
@@ -111,7 +132,7 @@ export async function startFakeGitlab(
 <template id="streamed">${list.slice(1).join("")}</template>
 <script>${PAGE_SCRIPT}</script>`
 				: "An older Changes page"
-		}</div></body></html>`;
+		}</div></div></div>${stickyHeader ? `<script>${STICKY_HEADER_SCRIPT}</script>` : ""}</body></html>`;
 	};
 
 	const answer = (type: string, body: string) => ({ type, body });

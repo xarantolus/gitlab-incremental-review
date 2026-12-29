@@ -6,7 +6,7 @@ import { startFakeGitlab } from "./fake-gitlab.ts";
 const executablePath = process.env.FIREFOX_PATH ?? "/usr/bin/firefox";
 
 it("shows only what changed in Firefox", { timeout: 60_000 }, async () => {
-	const gitlab = await startFakeGitlab({ root: "/gitlab" });
+	const gitlab = await startFakeGitlab({ root: "/gitlab", stickyHeader: true });
 	const browser = await puppeteer.launch({
 		browser: "firefox",
 		executablePath,
@@ -20,7 +20,7 @@ it("shows only what changed in Firefox", { timeout: 60_000 }, async () => {
 		page.setDefaultTimeout(10_000);
 		gitlab.push({ "a.ts": "a1", "b.ts": "b1" });
 		await page.goto(gitlab.changesUrl);
-		await page.locator("#gir-tab a").click();
+		await page.locator(".gir-tab a").click();
 		await page.locator("::-p-text(2 files not viewed yet)").wait();
 		await page.waitForSelector(
 			"streaming-element [data-viewed-checkbox]:enabled",
@@ -30,6 +30,7 @@ it("shows only what changed in Firefox", { timeout: 60_000 }, async () => {
 		await page
 			.locator("::-p-text(Nothing changed since your last review)")
 			.wait();
+		await page.waitForSelector(".merge-request-sticky-header .gir-tab.active");
 		gitlab.push({ "a.ts": "a2", "b.ts": "b1" });
 		await page.reload();
 		await page.locator("::-p-text(only new: a2)").wait();

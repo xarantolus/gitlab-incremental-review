@@ -89,6 +89,28 @@ describe("incremental changes", { timeout: 40_000 }, () => {
 		await file(page, "b.ts").getByText("only new: b2").waitFor();
 	});
 
+	it("keeps its tab in the header that appears on scrolling down", async () => {
+		await gitlab.close();
+		gitlab = await startFakeGitlab({ stickyHeader: true });
+		const lines = "line\n".repeat(300);
+		gitlab.push({ "a.ts": lines, "b.ts": lines });
+		const page = await openIncremental();
+		await summary(page).getByText("2 files not viewed yet").waitFor();
+		const header = page.locator(".merge-request-sticky-header");
+		const ours = header.getByRole("link", { name: "Incremental changes" });
+		expect(await ours.isVisible()).toBe(false);
+		await page.mouse.wheel(0, 2000);
+		await ours.waitFor();
+		expect(await header.locator("li.active").allTextContents()).toEqual([
+			"Incremental changes",
+		]);
+		await header.getByRole("link", { name: "Changes", exact: true }).click();
+		await page.waitForURL(gitlab.changesUrl);
+		await page.mouse.wheel(0, 2000);
+		await ours.click();
+		await summary(page).getByText("2 files not viewed yet").waitFor();
+	});
+
 	it("keeps two instances apart", async () => {
 		await reviewedOnce();
 		const other = await startFakeGitlab();
@@ -289,7 +311,9 @@ describe("when a GitLab update changes the page", { timeout: 40_000 }, () => {
 
 	it("says when its tab can't be added", async () => {
 		const page = await openChanged((html) =>
-			html.replaceAll("diffs-tab", "changes-tab"),
+			html
+				.replaceAll("diffs-tab", "changes-tab")
+				.replaceAll('data-action="diffs"', 'data-action="changes"'),
 		);
 		await toast(page, "tab could not be added");
 	});

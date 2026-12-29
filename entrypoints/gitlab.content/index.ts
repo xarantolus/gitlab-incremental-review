@@ -21,7 +21,7 @@ import {
 import { createReviewStore } from "../../src/storage/reviews.ts";
 import { createTickCheck } from "../../src/tick-check.ts";
 import { createBar } from "../../src/ui/bar.ts";
-import { reloadForChangesTab, showTab } from "../../src/ui/tab.ts";
+import { keepTabs, reloadForChangesTab } from "../../src/ui/tab.ts";
 import { showToast } from "../../src/ui/toast.ts";
 
 const currentUrl = () => new URL(location.href);
@@ -52,27 +52,20 @@ export default defineContentScript({
 		const store = createReviewStore(page.ref);
 		const changes = changesUrl(page, currentUrl());
 
-		const updateTab = () =>
-			showTab({
+		const updateTabs = keepTabs(
+			() => ({
 				href: incrementalUrl(page, currentUrl()),
 				active: incremental && /\/diffs\/?$/.test(location.pathname),
-			});
-		if (!updateTab() && document.querySelector("[data-rapid-diffs]")) {
+			}),
+			ctx.signal,
+		);
+		if (!updateTabs() && document.querySelector("[data-rapid-diffs]")) {
 			showToast(
 				"The Incremental changes tab could not be added, because GitLab's tabs have changed.",
 			);
 		}
-		ctx.addEventListener(window, "wxt:locationchange", updateTab);
-		const tabs = document.querySelector(".merge-request-tabs");
-		if (tabs) {
-			const observer = new MutationObserver(updateTab);
-			observer.observe(tabs, {
-				subtree: true,
-				childList: true,
-				attributeFilter: ["class"],
-			});
-			ctx.onInvalidated(() => observer.disconnect());
-		}
+
+		ctx.addEventListener(window, "wxt:locationchange", updateTabs);
 
 		let view: IncrementalView | undefined;
 		if (incremental) {
