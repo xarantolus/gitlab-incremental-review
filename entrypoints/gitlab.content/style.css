@@ -51,7 +51,7 @@ diff-file[data-gir-pending] [data-file-body] {
 	font-size: 0.8125rem;
 }
 
-[data-collapsed] > .gir-thread-note {
+[data-collapsed] .gir-thread-note {
 	border-block-end: 1px solid var(--gl-border-color-default, #bfbfc3);
 	border-end-start-radius: 0.5rem;
 	border-end-end-radius: 0.5rem;
