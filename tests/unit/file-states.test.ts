@@ -93,7 +93,7 @@ describe("what the reviewer sees for a file", () => {
 			kind: "changed",
 			change: { oldPath: "old-name", newPath: "new-name" },
 		});
-		expect(state.noLongerChanged).toEqual([]);
+		expect(state.sameAsTarget).toEqual([]);
 	});
 
 	it("forgets the old name once the renamed file was viewed itself", () => {
@@ -103,16 +103,24 @@ describe("what the reviewer sees for a file", () => {
 			changes: { 1: [file("new-name", "old-name")] },
 		});
 		expect(state.files[0]?.kind).toBe("unchanged");
-		expect(state.noLongerChanged).toEqual([]);
+		expect(state.sameAsTarget).toEqual([]);
 	});
 
-	it("lists a viewed file that the merge request no longer changes", () => {
+	it("knows a renamed file's old name even when the viewed version is gone", () => {
+		const { state } = decide({
+			files: [file("new-name", "old-name")],
+			logs: { "old-name": [review(9)] },
+		});
+		expect(state.sameAsTarget).toEqual([]);
+	});
+
+	it("lists a viewed file that no longer differs from the target branch", () => {
 		const { state } = decide({
 			files: [],
 			logs: { a: [review(1)] },
 			changes: { 1: [] },
 		});
-		expect(state.noLongerChanged).toEqual(["a"]);
+		expect(state.sameAsTarget).toEqual(["a"]);
 	});
 
 	it("shows a file in full when the viewed version is gone", () => {

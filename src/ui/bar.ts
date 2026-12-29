@@ -21,7 +21,7 @@ export type BarContent =
 			/** How many of the hidden files did change, but only through the target branch. */
 			hiddenByTargetCount: number;
 			showHidden: boolean;
-			noLongerChanged: readonly FilePath[];
+			sameAsTarget: readonly FilePath[];
 			onToggleHidden: () => void;
 	  }>;
 
@@ -68,7 +68,7 @@ function describe(content: BarContent): (Node | string)[] {
 				threadCount,
 				hiddenCount,
 				hiddenByTargetCount,
-				noLongerChanged,
+				sameAsTarget,
 			} = content;
 			const byTarget = hiddenByTargetCount
 				? ` (${hiddenByTargetCount} changed only in the target branch)`
@@ -91,9 +91,9 @@ function describe(content: BarContent): (Node | string)[] {
 							),
 						]
 					: []),
-				...(noLongerChanged.length
+				...(sameAsTarget.length
 					? [
-							`Viewed, but no longer changed by this merge request: ${noLongerChanged.join(", ")}.`,
+							`Viewed files that no longer differ from the target branch: ${sameAsTarget.join(", ")}.`,
 						]
 					: []),
 			];

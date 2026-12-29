@@ -28,8 +28,11 @@ export type FileState = Readonly<{ file: ChangedFile }> &
 
 export type ReviewState = Readonly<{
 	files: readonly FileState[];
-	/** Viewed files that no longer differ from the target branch. */
-	noLongerChanged: readonly FilePath[];
+	/**
+	 * Viewed files that no longer differ from the target branch. The commits may still change them, for
+	 * example when the target branch got the same change.
+	 */
+	sameAsTarget: readonly FilePath[];
 }>;
 
 /** Files changed since a version, keyed by that version's head. */
@@ -104,10 +107,10 @@ export function reviewState(input: {
 		};
 	});
 
-	const current = new Set(files.map((f) => f.newPath));
+	const current = new Set(files.flatMap((f) => [f.newPath, f.oldPath]));
 	return {
 		files: states,
-		noLongerChanged: [...logs]
+		sameAsTarget: [...logs]
 			.filter(([path, log]) => !current.has(path) && !renamedTo(path, log))
 			.map(([path]) => path),
 	};

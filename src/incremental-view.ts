@@ -212,7 +212,7 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 				(s) => isHidden(s) && s.kind === "unchanged" && s.onlyByTarget,
 			).length,
 			showHidden,
-			noLongerChanged: state.noLongerChanged,
+			sameAsTarget: state.sameAsTarget,
 			onToggleHidden: () => {
 				showHidden = !showHidden;
 				applyToPage();

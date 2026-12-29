@@ -359,6 +359,21 @@ describe("incremental changes", { timeout: 40_000 }, () => {
 		expect(await page.getByRole("alert").count()).toBe(0);
 	});
 
+	it("names viewed files that no longer differ from the target branch", async () => {
+		gitlab.push({ "a.ts": "a1", "b.ts": "b1" });
+		const page = await openIncremental();
+		await summary(page).getByText("2 files not viewed yet").waitFor();
+		for (const name of ["a.ts", "b.ts"]) await tick(page, name);
+		await summary(page).getByText("Nothing changed").waitFor();
+		gitlab.push({ "b.ts": "b1" });
+		await page.reload();
+		await summary(page)
+			.getByText(
+				"Viewed files that no longer differ from the target branch: a.ts.",
+			)
+			.waitFor();
+	});
+
 	it("offers a retry for a single file", async () => {
 		await reviewedOnce();
 		gitlab.failNext("/diff_file", { status: 502 });
