@@ -50,3 +50,47 @@ it("shows only what changed in Firefox", { timeout: 60_000 }, async () => {
 		await gitlab.close();
 	}
 });
+
+it("takes over ticks from before it was installed in Firefox", {
+	timeout: 60_000,
+}, async () => {
+	const gitlab = await startFakeGitlab({ root: "/gitlab", stickyHeader: true });
+	const browser = await puppeteer.launch({
+		browser: "firefox",
+		executablePath,
+		headless: true,
+	});
+	try {
+		const page = await browser.newPage();
+		page.setDefaultTimeout(10_000);
+		gitlab.push({ "a.ts": "a1", "b.ts": "b1", "c.ts": "c1" });
+		await page.goto(gitlab.changesUrl);
+		await page.waitForFunction(
+			() => document.querySelectorAll("diff-file").length === 3,
+		);
+		await page.evaluate(() => {
+			const ids = [...document.querySelectorAll<HTMLElement>("diff-file")]
+				.slice(0, 2)
+				.map((file) => file.dataset.codeReviewId);
+			const mrPath = location.pathname.replace(/\/diffs$/, "");
+			localStorage.setItem(`code-review-${mrPath}`, JSON.stringify(ids));
+		});
+		gitlab.push({ "a.ts": "a2", "b.ts": "b1", "c.ts": "c1" });
+
+		await browser.installExtension(
+			await prepareExtension("firefox-mv3", "http://127.0.0.1/*"),
+		);
+		await page.reload();
+		await page.locator(".gir-tab a").click();
+		await page
+			.locator(
+				"::-p-text(2 files to review: 1 changed since your last look, 1 not viewed yet.)",
+			)
+			.wait();
+		await page.locator("::-p-text(only new: a2)").wait();
+		await page.locator("::-p-text(1 unchanged file hidden)").wait();
+	} finally {
+		await browser.close();
+		await gitlab.close();
+	}
+});
