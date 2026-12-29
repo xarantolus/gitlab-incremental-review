@@ -6,6 +6,7 @@ GitLab Incremental Review is an unofficial browser extension for Chromium-based 
 
 - Only the changes since your last look, per file, even if you viewed each file at a different version
 - Files without new changes are hidden, and dimmed in the file tree
+- Unchanged files with open threads stay visible, collapsed
 - Comments, review drafts, suggestions and threads are GitLab's own and end up on the right lines
 - Works on gitlab.com and self-hosted instances, with separate progress for each
 - Files you had ticked as viewed before installing the extension are taken over
@@ -45,7 +46,6 @@ The instance needs GitLab's new Changes page ("rapid diffs"). Without it, the ta
 - Progress isn't synced between computers, and removing the extension deletes it.
 - After a rebase or a merge from the target branch, a file's changes can include lines that came from the target branch. Such files say so.
 - A comment on a line that only exists in an older version shows up in Overview, but not in Changes, because that diff doesn't contain the line.
-- Open threads in a hidden file are hidden with it; "Show" brings them back.
 - The file count and the `+`/`-` totals at the top are GitLab's, for the whole merge request.
 - Ticks from before the installation can only be taken over in the browser you made them in, because GitLab keeps them there.
 - The extension relies on internals of GitLab's page, so a GitLab update can break it. It checks for that and shows a warning.

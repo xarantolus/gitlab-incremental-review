@@ -197,6 +197,59 @@ describe("incremental changes", { timeout: 40_000 }, () => {
 		await summary(page).getByText("1 file not viewed yet").waitFor();
 	});
 
+	it("keeps unchanged files with open threads", async () => {
+		gitlab.push({ "a.ts": "a1", "b.ts": "b1", "c.ts": "c1", "d.ts": "d1" });
+		const first = await openIncremental();
+		await summary(first).getByText("4 files not viewed yet").waitFor();
+		for (const name of ["a.ts", "b.ts", "c.ts", "d.ts"])
+			await tick(first, name);
+		await summary(first).getByText("Nothing changed").waitFor();
+		gitlab.comment("a.ts");
+		gitlab.comment("c.ts", { resolved: true });
+		gitlab.comment("b.ts");
+		gitlab.comment("b.ts");
+		gitlab.push({ "a.ts": "a2", "b.ts": "b1", "c.ts": "c1", "d.ts": "d1" });
+
+		const page = await openIncremental();
+		await summary(page)
+			.getByText("1 file changed since your last look.")
+			.waitFor();
+		await summary(page)
+			.getByText("1 unchanged file has open threads.")
+			.waitFor();
+		await summary(page).getByText("2 unchanged files hidden.").waitFor();
+		await file(page, "b.ts")
+			.getByText("Shown because of 2 open threads.")
+			.waitFor();
+		expect(await file(page, "b.ts").getByLabel("Viewed").isChecked()).toBe(
+			true,
+		);
+		await file(page, "a.ts").getByText("only new: a2").waitFor();
+		expect(await page.getByText("Shown because of").count()).toBe(1);
+		expect(await file(page, "c.ts").isVisible()).toBe(false);
+
+		await tick(page, "b.ts");
+		await summary(page).getByText("1 not viewed yet").waitFor();
+		expect(await page.getByText("Shown because of").count()).toBe(0);
+	});
+
+	it("opens the review when threads can't be checked", async () => {
+		await reviewedOnce();
+		const route = "/gitlab/api/v4/projects/5/merge_requests/7/discussions";
+		gitlab.failNext(route, { status: 500 });
+		const page = await openIncremental();
+		await page
+			.getByRole("alert")
+			.getByText("Open threads could not be checked")
+			.waitFor();
+		await file(page, "a.ts").getByText("only new: a2").waitFor();
+
+		gitlab.failNext(route, { status: 404 });
+		await page.reload();
+		await file(page, "a.ts").getByText("only new: a2").waitFor();
+		expect(await page.getByRole("alert").count()).toBe(0);
+	});
+
 	it("offers a retry for a single file", async () => {
 		await reviewedOnce();
 		gitlab.failNext("/diff_file", { status: 502 });

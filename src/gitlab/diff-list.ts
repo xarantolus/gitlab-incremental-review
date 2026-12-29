@@ -30,6 +30,11 @@ export const diffElement = (list: HTMLElement, hash: FileHash) =>
 export const isParallel = (element: HTMLElement) =>
 	fileData(element)?.viewer.includes("parallel") ?? false;
 
+/** Puts a note under the file's header, where it stays visible while the file is collapsed. */
+export function addNote(element: HTMLElement, note: HTMLElement): void {
+	element.querySelector('[data-testid="rd-diff-file-header"]')?.after(note);
+}
+
 /** Turns GitLab's HTML for one file into nodes, with `note` in the file's header. */
 export function parseDiffFile(
 	html: string,
@@ -50,11 +55,7 @@ export function parseDiffFile(
 		...z.record(z.string(), z.unknown()).parse(data),
 		code_review_id: options.reviewId,
 	});
-	if (options.note) {
-		element
-			.querySelector('[data-testid="rd-diff-file-header"]')
-			?.after(options.note);
-	}
+	if (options.note) addNote(element, options.note);
 	return { element, nodes };
 }
 

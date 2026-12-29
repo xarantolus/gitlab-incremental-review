@@ -15,6 +15,8 @@ export type BarContent =
 			kind: "ready";
 			newCount: number;
 			changedCount: number;
+			/** Unchanged files that are shown because of open threads. */
+			threadCount: number;
 			hiddenCount: number;
 			showHidden: boolean;
 			noLongerChanged: readonly FilePath[];
@@ -58,9 +60,20 @@ function describe(content: BarContent): (Node | string)[] {
 				link("Open Changes", content.changesUrl),
 			];
 		case "ready": {
-			const { newCount, changedCount, hiddenCount, noLongerChanged } = content;
+			const {
+				newCount,
+				changedCount,
+				threadCount,
+				hiddenCount,
+				noLongerChanged,
+			} = content;
 			return [
 				el("strong", "", summarize(newCount, changedCount)),
+				...(threadCount
+					? [
+							`${plural(threadCount, "unchanged file has", "unchanged files have")} open threads.`,
+						]
+					: []),
 				...(hiddenCount
 					? [
 							content.showHidden

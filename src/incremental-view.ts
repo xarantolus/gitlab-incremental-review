@@ -5,8 +5,10 @@ import {
 	versionsTickedInGitlab,
 	versionsToCompare,
 } from "./domain/file-states.ts";
+import { countOpenThreads } from "./domain/threads.ts";
 import type { ChangedFile, FileHash, Version } from "./domain/types.ts";
 import {
+	addNote,
 	diffElement,
 	diffList,
 	hasKnownFiles,
@@ -20,15 +22,19 @@ import {
 	fetchChangedFiles,
 	fetchDiffFile,
 	fetchHead,
+	fetchOpenThreads,
 } from "./gitlab/requests.ts";
 import type { ReviewStore } from "./storage/reviews.ts";
 import { createBar } from "./ui/bar.ts";
-import { button, el } from "./ui/elements.ts";
+import { button, el, link, plural } from "./ui/elements.ts";
 
 const FULL = "full";
 
 /** By then GitLab has put at least one file on the page, unless it no longer works as expected. */
 const FIRST_FILE_DEADLINE_MS = 15_000;
+
+/** The review opens without knowing about threads rather than waiting longer. */
+const THREADS_DEADLINE_MS = 10_000;
 
 /** Which diff of a file should be on screen. */
 const wantedDiff = (state: FileState) =>
@@ -59,6 +65,7 @@ export function startIncrementalView(options: {
 	const changesSince = new Map<Version["headSha"], readonly ChangedFile[]>();
 	let files: readonly ChangedFile[] | undefined;
 	let state: ReviewState | undefined;
+	let openThreads: ReadonlyMap<FileHash, number> = new Map();
 	let showHidden = false;
 	let unknownPage = false;
 	let refreshing: Promise<void> | undefined;
@@ -66,8 +73,11 @@ export function startIncrementalView(options: {
 
 	const list = () => diffList(document);
 
-	const isHidden = (s: FileState) =>
+	const isUnchanged = (s: FileState) =>
 		s.kind === "unchanged" && !kept.has(s.file.newPath);
+	const needsAnswer = (s: FileState) =>
+		isUnchanged(s) && openThreads.has(s.file.hash);
+	const isHidden = (s: FileState) => isUnchanged(s) && !needsAnswer(s);
 
 	const noteFor = (s: FileState): HTMLElement | undefined => {
 		if (s.kind !== "changed") return undefined;
@@ -134,6 +144,26 @@ export function startIncrementalView(options: {
 		}
 	};
 
+	const showThreadNote = (s: FileState, element: HTMLElement) => {
+		const present = element.querySelector(".gir-thread-note");
+		if (!needsAnswer(s)) {
+			present?.remove();
+			return;
+		}
+		if (present) return;
+		const count = openThreads.get(s.file.hash) ?? 0;
+		addNote(
+			element,
+			el(
+				"div",
+				"gir-file-note gir-thread-note",
+				`Unchanged since you viewed it. Shown because of ${plural(count, "open thread")}.`,
+				// GitLab leaves threads on lines that are gone out of the diff, but never out of Overview.
+				link("See all threads in Overview", page.mrPath),
+			),
+		);
+	};
+
 	const applyToPage = () => {
 		if (!state) return;
 		const hidden = showHidden ? [] : state.files.filter(isHidden);
@@ -149,9 +179,10 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 		const container = list();
 		if (!container) return;
 		for (const s of state.files) {
-			if (s.kind === "unchanged") continue;
 			const element = diffElement(container, s.file.hash);
 			if (!element) continue;
+			showThreadNote(s, element);
+			if (s.kind === "unchanged") continue;
 			const wanted = wantedDiff(s);
 			const current =
 				element.dataset.girPending ?? element.dataset.girDiff ?? FULL;
@@ -171,6 +202,7 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 			kind: "ready",
 			newCount: (count("new") ?? 0) + (count("viewed-version-gone") ?? 0),
 			changedCount: count("changed") ?? 0,
+			threadCount: state.files.filter(needsAnswer).length,
 			hiddenCount: state.files.filter(isHidden).length,
 			showHidden,
 			noLongerChanged: state.noLongerChanged,
@@ -226,8 +258,31 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 		showSummary();
 	};
 
+	const loadOpenThreads = async () => {
+		const deadline = AbortSignal.timeout(THREADS_DEADLINE_MS);
+		try {
+			return await fetchOpenThreads(
+				page.ref,
+				AbortSignal.any([signal, deadline]),
+			);
+		} catch (error) {
+			signal.throwIfAborted();
+			bar.notice(
+				`Open threads could not be checked, so unchanged files are hidden even if they have some. Reload to try again. ${deadline.aborted ? "GitLab took too long to answer." : messageOf(error)}`,
+			);
+			return [];
+		}
+	};
+
 	const compute = async () => {
-		files ??= await fetchChangedFiles(app, { to: latest.id }, signal);
+		if (!files) {
+			const [changedFiles, threads] = await Promise.all([
+				fetchChangedFiles(app, { to: latest.id }, signal),
+				loadOpenThreads(),
+			]);
+			files = changedFiles;
+			openThreads = countOpenThreads(files, threads);
+		}
 		const decide = async () => {
 			const { logs, unreadable } = await store.load();
 			await Promise.all(

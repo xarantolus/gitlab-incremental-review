@@ -65,6 +65,7 @@ export async function startFakeGitlab(
 	const versions: Files[] = [];
 	const failures = new Map<string, Failure[]>();
 	const requests: string[] = [];
+	const threads: { path: string; resolved: boolean }[] = [];
 	const mrPath = `${root}/group/shop/-/merge_requests/7`;
 	const head = (number: number) => sha1(`version ${number}`);
 	const base = sha1("target");
@@ -135,7 +136,11 @@ export async function startFakeGitlab(
 		}</div></div></div>${stickyHeader ? `<script>${STICKY_HEADER_SCRIPT}</script>` : ""}</body></html>`;
 	};
 
-	const answer = (type: string, body: string) => ({ type, body });
+	const answer = (
+		type: string,
+		body: string,
+		headers: Record<string, string> = {},
+	) => ({ body, headers: { "content-type": type, ...headers } });
 	const answerFor = (route: string, url: URL) => {
 		const to = Number(url.searchParams.get("diff_id"));
 		const since = url.searchParams.get("start_sha") ?? undefined;
@@ -148,6 +153,33 @@ export async function startFakeGitlab(
 				code_review_id: sha1(path + text),
 			}));
 			return answer("application/json", JSON.stringify({ diff_files }));
+		}
+		if (
+			url.pathname === `${root}/api/v4/projects/5/merge_requests/7/discussions`
+		) {
+			// One per page, so that reading only the first page shows.
+			const page = Number(url.searchParams.get("page"));
+			const discussions = [undefined, ...threads].map((thread, i) => ({
+				id: sha1(`thread ${i}`),
+				individual_note: !thread,
+				notes: [
+					thread
+						? {
+								id: i,
+								type: "DiffNote",
+								resolvable: true,
+								resolved: thread.resolved,
+								position: { old_path: thread.path, new_path: thread.path },
+							}
+						: { id: i, type: null, resolvable: false },
+				],
+			}));
+			const next = page < discussions.length ? String(page + 1) : "";
+			return answer(
+				"application/json",
+				JSON.stringify(discussions.slice(page - 1, page)),
+				{ "x-next-page": next },
+			);
 		}
 		if (route === "/diff_file") {
 			const match = changed(to, since).find(
@@ -175,8 +207,7 @@ export async function startFakeGitlab(
 			return;
 		}
 		const answer = answerFor(route, url);
-		if (answer)
-			response.writeHead(200, { "content-type": answer.type }).end(answer.body);
+		if (answer) response.writeHead(200, answer.headers).end(answer.body);
 		else response.writeHead(404).end();
 	});
 	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -188,6 +219,8 @@ export async function startFakeGitlab(
 		instance: origin + root,
 		changesUrl: `${origin}${mrPath}/diffs`,
 		requests,
+		comment: (path: string, { resolved = false } = {}) =>
+			void threads.push({ path, resolved }),
 		push: (files: Files) => void versions.push(files),
 		failNext: (route: string, ...answers: Failure[]) =>
 			void failures.set(route, answers),

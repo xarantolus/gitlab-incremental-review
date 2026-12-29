@@ -1,5 +1,6 @@
 import pLimit from "p-limit";
 import { z } from "zod/mini";
+import type { OpenThread } from "../domain/threads.ts";
 import {
 	type ChangedFile,
 	CodeReviewId,
@@ -17,6 +18,12 @@ const MAX_ATTEMPTS = 4;
 
 export class RequestError extends Error {
 	override readonly name = "RequestError";
+	constructor(
+		message: string,
+		readonly status?: number,
+	) {
+		super(message);
+	}
 }
 
 const limit = pLimit(PARALLEL_REQUESTS);
@@ -58,6 +65,7 @@ async function send(
 		if (response.status !== 429 || attempt === MAX_ATTEMPTS) {
 			throw new RequestError(
 				`GitLab answered with ${response.status} ${response.statusText}`.trim(),
+				response.status,
 			);
 		}
 		await sleep((wait > 0 ? wait : 10 * attempt) * 1000, signal);
@@ -142,6 +150,69 @@ export function fetchDiffFile(
 	return get(url, "text/html", signal, (r) => r.text());
 }
 
+const Discussion = z.object({
+	notes: z.array(
+		z.object({
+			resolvable: z._default(z.boolean(), false),
+			resolved: z._default(z.boolean(), false),
+			position: z.nullish(
+				z.object({ old_path: z.string(), new_path: z.string() }),
+			),
+		}),
+	),
+});
+
+const apiUrl = (mr: MergeRequestRef, path = "") =>
+	new URL(
+		`${mr.instance}/api/v4/projects/${mr.project}/merge_requests/${mr.iid}${path}`,
+	);
+
+/** Unresolved threads on files. Empty where GitLab doesn't offer the list. */
+export async function fetchOpenThreads(
+	mr: MergeRequestRef,
+	signal: AbortSignal,
+): Promise<readonly OpenThread[]> {
+	const threads: OpenThread[] = [];
+	let next: string | null = "1";
+	while (next) {
+		const url = apiUrl(mr, "/discussions");
+		url.searchParams.set("per_page", "100");
+		url.searchParams.set("page", next);
+		let page: Readonly<{ body: unknown; next: string | null }>;
+		try {
+			page = await get(url, "application/json", signal, async (r) => ({
+				body: await r.json(),
+				next: r.headers.get("x-next-page"),
+			}));
+		} catch (error) {
+			const missing =
+				error instanceof RequestError &&
+				[403, 404, 501].includes(error.status ?? 0);
+			if (missing) return [];
+			throw error;
+		}
+		const discussions = z.array(z.unknown()).safeParse(page.body);
+		if (!discussions.success)
+			throw new RequestError("GitLab sent threads this extension can't read.");
+		for (const raw of discussions.data) {
+			const parsed = Discussion.safeParse(raw);
+			if (!parsed.success) {
+				console.warn("Skipped a discussion GitLab sent in an unknown shape.");
+				continue;
+			}
+			const { notes } = parsed.data;
+			const position = notes[0]?.position;
+			if (position && notes.some((n) => n.resolvable && !n.resolved))
+				threads.push({
+					oldPath: position.old_path,
+					newPath: position.new_path,
+				});
+		}
+		next = page.next;
+	}
+	return threads;
+}
+
 const MergeRequest = z.object({ diff_refs: z.object({ head_sha: CommitSha }) });
 
 /** The head of the newest version, or undefined if GitLab doesn't say. */
@@ -149,9 +220,6 @@ export async function fetchHead(
 	mr: MergeRequestRef,
 	signal: AbortSignal,
 ): Promise<CommitSha | undefined> {
-	const url = new URL(
-		`${mr.instance}/api/v4/projects/${mr.project}/merge_requests/${mr.iid}`,
-	);
-	return MergeRequest.safeParse(await getJson(url, signal)).data?.diff_refs
-		.head_sha;
+	return MergeRequest.safeParse(await getJson(apiUrl(mr), signal)).data
+		?.diff_refs.head_sha;
 }
