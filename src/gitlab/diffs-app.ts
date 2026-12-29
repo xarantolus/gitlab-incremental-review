@@ -1,18 +1,18 @@
-import { z } from "zod";
+import { z } from "zod/mini";
 import { CommitSha, DiffId, type Version } from "../domain/types.ts";
 
 const SourceVersion = z.object({
 	id: DiffId,
 	head_sha: CommitSha,
 	base_sha: CommitSha,
-	is_merge_head: z.boolean().default(false),
+	is_merge_head: z._default(z.boolean(), false),
 });
 
 const AppData = z.object({
 	diff_files_endpoint: z.string(),
 	diff_file_endpoint: z.string(),
 	mr_path: z.string(),
-	show_whitespace: z.boolean().default(true),
+	show_whitespace: z._default(z.boolean(), true),
 	versions: z.object({ source_versions: z.array(z.unknown()) }),
 });
 

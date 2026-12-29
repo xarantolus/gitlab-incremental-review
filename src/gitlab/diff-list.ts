@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "zod/mini";
 import {
 	type ChangedFile,
 	CommitSha,
@@ -7,7 +7,7 @@ import {
 } from "../domain/types.ts";
 
 const FileData = z.object({
-	viewer: z.string().default(""),
+	viewer: z._default(z.string(), ""),
 	new_path: FilePath,
 	diff_refs: z.object({ head_sha: CommitSha }),
 });

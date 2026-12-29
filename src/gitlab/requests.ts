@@ -1,5 +1,5 @@
 import pLimit from "p-limit";
-import { z } from "zod";
+import { z } from "zod/mini";
 import {
 	type ChangedFile,
 	CodeReviewId,
@@ -78,21 +78,22 @@ const get = <T>(
 const getJson = (url: URL, signal: AbortSignal): Promise<unknown> =>
 	get(url, "application/json", signal, (r) => r.json());
 
-const DiffFile = z
-	.object({
+const DiffFile = z.pipe(
+	z.object({
 		old_path: FilePath,
 		new_path: FilePath,
 		file_hash: FileHash,
 		code_review_id: CodeReviewId,
-	})
-	.transform(
+	}),
+	z.transform(
 		(f): ChangedFile => ({
 			oldPath: f.old_path,
 			newPath: f.new_path,
 			hash: f.file_hash,
 			codeReviewId: f.code_review_id,
 		}),
-	);
+	),
+);
 
 type Range = Readonly<{ to: DiffId; since?: CommitSha }>;
 
