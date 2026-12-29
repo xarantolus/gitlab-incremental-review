@@ -19,9 +19,19 @@ const mr = (instance = "https://gitlab.example.com"): MergeRequestRef => ({
 const a = path("src/a|b.ts");
 const recordKey = "reviews|https://gitlab.example.com|1|2|3|src/a|b.ts";
 
-beforeEach(() => fakeBrowser.reset());
+const local = fakeBrowser.storage.local;
 
-describe("review progress", () => {
+describe.each([
+	{ browser: "a browser that can list keys", listsKeys: true },
+	{ browser: "Firefox before 143", listsKeys: false },
+])("review progress in $browser", ({ listsKeys }) => {
+	beforeEach(() => {
+		fakeBrowser.reset();
+		if (listsKeys)
+			local.getKeys = async () => Object.keys(await local.get(null));
+		else Reflect.deleteProperty(local, "getKeys");
+	});
+
 	it("is there again in a new tab", async () => {
 		await createReviewStore(mr()).markViewed(a, review(1));
 		await createReviewStore(mr()).markViewed(a, review(2));

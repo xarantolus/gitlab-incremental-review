@@ -63,8 +63,15 @@ export function createReviewStore(mr: MergeRequestRef) {
 		async load(): Promise<StoredReviews> {
 			const logs = new Map<FilePath, ReviewLog>();
 			const unreadable: FilePath[] = [];
+			// Firefox before 143 can't list keys alone, so everything is read there.
+			const keys =
+				"getKeys" in browser.storage.local
+					? (await browser.storage.local.getKeys()).filter((key) =>
+							key.startsWith(prefix),
+						)
+					: null;
 			for (const [key, raw] of Object.entries(
-				await browser.storage.local.get(null),
+				await browser.storage.local.get(keys),
 			)) {
 				if (!key.startsWith(prefix)) continue;
 				const path = FilePath.safeParse(key.slice(prefix.length));
