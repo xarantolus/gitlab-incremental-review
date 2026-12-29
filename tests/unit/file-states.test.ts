@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	type ChangesSince,
 	reviewState,
+	versionsTickedInGitlab,
 	versionsToCompare,
 } from "../../src/domain/file-states.ts";
 import type {
@@ -10,6 +11,7 @@ import type {
 	ReviewLog,
 	Version,
 } from "../../src/domain/types.ts";
+import { CodeReviewId } from "../../src/domain/types.ts";
 import { file, path, review, sha, version } from "./support.ts";
 
 const decide = (given: {
@@ -117,5 +119,41 @@ describe("what the reviewer sees for a file", () => {
 			versions: [version(3, 5), version(1, 0)],
 		});
 		expect(state.files[0]).toMatchObject({ kind: "changed", rebased: true });
+	});
+});
+
+describe("ticks made in GitLab before the extension was used", () => {
+	const at = (number: number, contents: Record<string, string>) => ({
+		version: version(number),
+		files: Object.entries(contents).map(([name, content]) => ({
+			...file(name),
+			codeReviewId: CodeReviewId.parse(content),
+		})),
+	});
+	const find = (viewed: string[], logs: Record<string, ReviewLog> = {}) =>
+		Object.fromEntries(
+			[
+				...versionsTickedInGitlab({
+					versions: [
+						at(3, { a: "a3", b: "b1" }),
+						at(2, { a: "a2", b: "b1" }),
+						at(1, { a: "a1", b: "b1", old: "old1" }),
+					],
+					viewedIds: new Set(viewed),
+					logs: new Map(Object.entries(logs).map(([p, log]) => [path(p), log])),
+				}),
+			].map(([p, v]) => [p, v.number]),
+		);
+
+	it("count from the version they were made at", () => {
+		expect(find(["a1", "old1"])).toEqual({ a: 1, old: 1 });
+	});
+
+	it("count from the newest version with a ticked content", () => {
+		expect(find(["a1", "a2", "b1"])).toEqual({ a: 2, b: 3 });
+	});
+
+	it("don't replace progress the extension recorded itself", () => {
+		expect(find(["a2"], { a: [review(1)] })).toEqual({});
 	});
 });

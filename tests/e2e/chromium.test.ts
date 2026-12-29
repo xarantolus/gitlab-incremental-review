@@ -77,9 +77,16 @@ describe("incremental changes", { timeout: 40_000 }, () => {
 				.evaluate((row) => Number(getComputedStyle(row).opacity));
 		expect(await opacityInTree("a.ts")).toBe(1);
 		expect(await opacityInTree("b.ts")).toBeLessThan(1);
-		expect(await file(page, "c.ts").getByText("c1").isVisible()).toBe(true);
+		await file(page, "c.ts").getByText("c1").waitFor();
 		await page.getByRole("button", { name: "Show" }).click();
-		expect(await file(page, "b.ts").isVisible()).toBe(true);
+		await file(page, "b.ts").waitFor();
+	});
+
+	it("compares files that GitLab streams in later", async () => {
+		await reviewedOnce();
+		gitlab.push({ "a.ts": "a1", "b.ts": "b2" });
+		const page = await openIncremental();
+		await file(page, "b.ts").getByText("only new: b2").waitFor();
 	});
 
 	it("keeps two instances apart", async () => {
@@ -103,19 +110,40 @@ describe("incremental changes", { timeout: 40_000 }, () => {
 		await file(second, "a.ts").getByText("only new: a2").waitFor();
 	});
 
-	it("counts files ticked in GitLab before the extension was used", async () => {
-		gitlab.push({ "a.ts": "a1", "b.ts": "b1" });
+	it("takes over ticks made in GitLab before the extension was used", async () => {
+		gitlab.push({ "a.ts": "a1", "b.ts": "b1", "c.ts": "c1" });
 		const page = await context.newPage();
-		const { pathname } = new URL(gitlab.changesUrl);
 		await page.goto(gitlab.changesUrl);
-		const id = await file(page, "a.ts").getAttribute("data-code-review-id");
+		const ids = await Promise.all(
+			["a.ts", "b.ts"].map((name) =>
+				file(page, name).getAttribute("data-code-review-id"),
+			),
+		);
 		await page.evaluate(
 			([key, value]) => localStorage.setItem(key ?? "", value ?? ""),
-			[`code-review-${pathname.replace(/\/diffs$/, "")}`, JSON.stringify([id])],
+			[
+				`code-review-${new URL(gitlab.changesUrl).pathname.replace(/\/diffs$/, "")}`,
+				JSON.stringify(ids),
+			],
 		);
-		await page.getByRole("link", { name: "Incremental changes" }).click();
-		await summary(page).getByText("1 file not viewed yet").waitFor();
-		await file(page, "a.ts").waitFor({ state: "hidden" });
+		gitlab.push({ "a.ts": "a2", "b.ts": "b1", "c.ts": "c1" });
+		gitlab.push({ "a.ts": "a3", "b.ts": "b1", "c.ts": "c1" });
+		const incremental = await openIncremental();
+		await file(incremental, "a.ts")
+			.getByText("Changes since version 1.")
+			.waitFor();
+		await summary(incremental).getByText("1 file not viewed yet").waitFor();
+		expect(await file(incremental, "b.ts").isVisible()).toBe(false);
+
+		const listRequests = () =>
+			gitlab.requests.filter((r) => r.startsWith("/diff_files_metadata"))
+				.length;
+		const before = listRequests();
+		await incremental.reload();
+		await file(incremental, "a.ts")
+			.getByText("Changes since version 1.")
+			.waitFor();
+		expect(listRequests() - before).toBe(2);
 	});
 
 	it("asks again about a file that returned to content ticked long ago", async () => {

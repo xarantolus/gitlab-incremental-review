@@ -95,3 +95,27 @@ export function reviewState(input: {
 			.map(([path]) => path),
 	};
 }
+
+/**
+ * Finds the version each file was ticked at in GitLab itself, which only remembers ids of file
+ * contents. Files that already have a log are left alone.
+ */
+export function versionsTickedInGitlab(input: {
+	/** Newest first. */
+	versions: readonly Readonly<{
+		version: Version;
+		files: readonly ChangedFile[];
+	}>[];
+	viewedIds: ReadonlySet<string>;
+	logs: ReviewLogs;
+}): ReadonlyMap<FilePath, Version> {
+	const ticked = new Map<FilePath, Version>();
+	for (const { version, files } of input.versions) {
+		for (const { newPath, codeReviewId } of files) {
+			if (!input.viewedIds.has(codeReviewId)) continue;
+			if (input.logs.has(newPath) || ticked.has(newPath)) continue;
+			ticked.set(newPath, version);
+		}
+	}
+	return ticked;
+}

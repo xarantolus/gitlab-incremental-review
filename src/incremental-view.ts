@@ -2,6 +2,7 @@ import {
 	type FileState,
 	type ReviewState,
 	reviewState,
+	versionsTickedInGitlab,
 	versionsToCompare,
 } from "./domain/file-states.ts";
 import type { ChangedFile, FileHash, Version } from "./domain/types.ts";
@@ -9,6 +10,7 @@ import {
 	diffElement,
 	diffList,
 	isParallel,
+	observeAddedFiles,
 	parseDiffFile,
 } from "./gitlab/diff-list.ts";
 import { type DiffsApp, gitlabViewedIds } from "./gitlab/diffs-app.ts";
@@ -171,6 +173,39 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 		});
 	};
 
+	/** Takes over ticks GitLab knows about and we don't, such as those from before the installation. */
+	const importGitlabTicks = async (latestFiles: readonly ChangedFile[]) => {
+		const viewedIds = gitlabViewedIds(app, localStorage);
+		const { logs, unreadable } = await store.load();
+		const versions = [{ version: latest, files: latestFiles }];
+		const searchOlder = viewedIds.size > 0 && !(await store.isImported());
+		let complete = true;
+		if (searchOlder) {
+			try {
+				const older = app.versions.slice(1).map(async (version) => ({
+					version,
+					files: await fetchChangedFiles(app, { to: version.id }, signal),
+				}));
+				versions.push(...(await Promise.all(older)));
+			} catch (error) {
+				signal.throwIfAborted();
+				complete = false;
+				bar.notice(
+					`Files you viewed before using this extension may be shown in full. Reload to try again. ${messageOf(error)}`,
+				);
+			}
+		}
+		for (const [path, version] of versionsTickedInGitlab({
+			versions,
+			viewedIds,
+			logs,
+		})) {
+			if (!unreadable.includes(path))
+				await store.markViewed(path, reviewOf(version));
+		}
+		if (complete) await store.setImported();
+	};
+
 	const compute = async () => {
 		files ??= await fetchChangedFiles(app, { to: latest.id }, signal);
 		const decide = async () => {
@@ -196,20 +231,8 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 			return { result, unreadable };
 		};
 
-		let { result, unreadable } = await decide();
-		if (!state) {
-			// Ticks made in GitLab before the extension was installed count from this version on.
-			const viewedIds = gitlabViewedIds(app, localStorage);
-			const adopted = result.files.filter(
-				({ kind, file }) =>
-					kind === "new" &&
-					viewedIds.has(file.codeReviewId) &&
-					!unreadable.includes(file.newPath),
-			);
-			for (const { file } of adopted)
-				await store.markViewed(file.newPath, reviewOf(latest));
-			if (adopted.length) ({ result, unreadable } = await decide());
-		}
+		if (!state) await importGitlabTicks(files);
+		const { result, unreadable } = await decide();
 		state = result;
 		if (unreadable.length) {
 			bar.notice(
@@ -280,9 +303,7 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 	document.head.append(hiding);
 	list()?.before(bar.element);
 	// GitLab streams files in and rebuilds the list when the view settings change.
-	const observer = new MutationObserver(applyToPage);
-	const container = list();
-	if (container) observer.observe(container, { childList: true });
+	const observer = observeAddedFiles(list(), applyToPage);
 	const unsubscribe = store.subscribe(() => void refresh());
 	document.addEventListener(
 		"visibilitychange",
@@ -290,7 +311,7 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 		{ signal },
 	);
 	signal.addEventListener("abort", () => {
-		observer.disconnect();
+		observer?.disconnect();
 		unsubscribe();
 		hiding.remove();
 		bar.element.remove();

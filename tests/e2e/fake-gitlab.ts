@@ -25,7 +25,13 @@ customElements.define("diff-file-mounted", class extends HTMLElement {
       localStorage.setItem(store, JSON.stringify(box.checked ? [...ids(), id] : ids().filter((i) => i !== id)));
     });
   }
-});`;
+});
+// Like GitLab, only the first file is in the page; the others are streamed in later.
+setTimeout(() => {
+  const stream = document.createElement("streaming-element");
+  document.querySelector("[data-diffs-list]").append(stream);
+  setTimeout(() => stream.append(document.querySelector("#streamed").content), 300);
+}, 300);`;
 
 /** A small stand-in for GitLab's merge request pages, answering with GitLab's shapes. */
 export async function startFakeGitlab(
@@ -97,7 +103,8 @@ export async function startFakeGitlab(
 <div id="diffs">${
 			rapidDiffs
 				? `<article data-rapid-diffs data-app-data="${escapeHtml(JSON.stringify(appData))}">
-<nav class="mr-tree-list">${rows.join("")}</nav><div data-diffs-list>${list.join("")}</div></article>
+<nav class="mr-tree-list">${rows.join("")}</nav><div data-diffs-list>${list[0] ?? ""}</div></article>
+<template id="streamed">${list.slice(1).join("")}</template>
 <script>${PAGE_SCRIPT}</script>`
 				: "An older Changes page"
 		}</div></body></html>`;

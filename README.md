@@ -38,8 +38,9 @@ The instance needs GitLab's new Changes page ("rapid diffs").
 - Progress is stored in the extension, separately for each instance, user and
   merge request. It isn't synced between computers, and removing the extension
   deletes it.
-- Files you ticked in GitLab before installing the extension count as viewed if
-  they haven't changed since.
+- Files you ticked in GitLab before installing the extension are taken over the
+  first time you open the tab, each from the version you ticked it at. This
+  works in the browser you ticked them in, because GitLab keeps its ticks there.
 
 ## Known limits
 

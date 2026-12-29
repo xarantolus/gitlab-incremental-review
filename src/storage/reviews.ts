@@ -25,8 +25,8 @@ export class UnreadableRecordError extends Error {
 	override readonly name = "UnreadableRecordError";
 }
 
-const prefixOf = (mr: MergeRequestRef) =>
-	`reviews|${mr.instance}|${mr.user}|${mr.project}|${mr.iid}|`;
+const mergeRequestKey = (mr: MergeRequestRef) =>
+	`${mr.instance}|${mr.user}|${mr.project}|${mr.iid}`;
 
 export type StoredReviews = Readonly<{
 	logs: ReviewLogs;
@@ -37,7 +37,8 @@ export type StoredReviews = Readonly<{
 export type ReviewStore = ReturnType<typeof createReviewStore>;
 
 export function createReviewStore(mr: MergeRequestRef) {
-	const prefix = prefixOf(mr);
+	const prefix = `reviews|${mergeRequestKey(mr)}|`;
+	const importedKey = `imported|${mergeRequestKey(mr)}`;
 	const keyOf = (path: FilePath) => prefix + path;
 	let queue: Promise<unknown> = Promise.resolve();
 
@@ -93,6 +94,15 @@ export function createReviewStore(mr: MergeRequestRef) {
 				const reviews: ReviewLog = [first, ...rest.slice(0, -1)];
 				await browser.storage.local.set({ [keyOf(path)]: { v: 1, reviews } });
 			});
+		},
+
+		/** Whether ticks from before the extension was used were already taken over. */
+		async isImported(): Promise<boolean> {
+			return importedKey in (await browser.storage.local.get(importedKey));
+		},
+
+		async setImported(): Promise<void> {
+			await browser.storage.local.set({ [importedKey]: true });
 		},
 
 		/** Runs on every change to this merge request's records, from any tab. */

@@ -58,6 +58,24 @@ export function parseDiffFile(
 	return { element, nodes };
 }
 
+/** Runs whenever files appear in the list, at any depth: streamed ones sit in a wrapper. */
+export function observeAddedFiles(
+	list: HTMLElement | null,
+	onAdded: () => void,
+): MutationObserver | undefined {
+	if (!list) return undefined;
+	const isFile = (node: Node) =>
+		node instanceof HTMLElement &&
+		(node.localName === "diff-file" ||
+			node.querySelector("diff-file") !== null);
+	const observer = new MutationObserver((records) => {
+		if (records.some((record) => [...record.addedNodes].some(isFile)))
+			onAdded();
+	});
+	observer.observe(list, { subtree: true, childList: true });
+	return observer;
+}
+
 export type ViewedChange = Readonly<{
 	path: FilePath;
 	headSha: CommitSha;

@@ -1,5 +1,5 @@
 import puppeteer from "puppeteer-core";
-import { expect, it } from "vitest";
+import { it } from "vitest";
 import { prepareExtension } from "./extension.ts";
 import { startFakeGitlab } from "./fake-gitlab.ts";
 
@@ -22,6 +22,9 @@ it("shows only what changed in Firefox", { timeout: 60_000 }, async () => {
 		await page.goto(gitlab.changesUrl);
 		await page.locator("#gir-tab a").click();
 		await page.locator("::-p-text(2 files not viewed yet)").wait();
+		await page.waitForSelector(
+			"streaming-element [data-viewed-checkbox]:enabled",
+		);
 		for (const box of await page.$$("[data-viewed-checkbox]"))
 			await box.click();
 		await page
@@ -38,7 +41,9 @@ it("shows only what changed in Firefox", { timeout: 60_000 }, async () => {
 		await page
 			.locator("::-p-text(Nothing changed since your last review)")
 			.wait();
-		expect(await page.$$eval("diff-file", (files) => files.length)).toBe(2);
+		await page.waitForFunction(
+			() => document.querySelectorAll("diff-file").length === 2,
+		);
 	} finally {
 		await browser.close();
 		await gitlab.close();
