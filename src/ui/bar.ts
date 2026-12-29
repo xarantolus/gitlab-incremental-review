@@ -10,6 +10,7 @@ export type BarContent =
 			onRetry: () => void;
 	  }>
 	| Readonly<{ kind: "unsupported"; changesUrl: string }>
+	| Readonly<{ kind: "unknown-page"; changesUrl: string }>
 	| Readonly<{
 			kind: "ready";
 			newCount: number;
@@ -34,6 +35,16 @@ function describe(content: BarContent): (Node | string)[] {
 		case "unsupported":
 			return [
 				"This GitLab doesn't have the Changes page that incremental changes build on.",
+				link("Open Changes", content.changesUrl),
+			];
+		case "unknown-page":
+			return [
+				el(
+					"strong",
+					"",
+					"This GitLab's Changes page is different from what this extension knows. ",
+				),
+				"Files may be shown in full, and ticking Viewed may not be saved.",
 				link("Open Changes", content.changesUrl),
 			];
 		case "ready": {

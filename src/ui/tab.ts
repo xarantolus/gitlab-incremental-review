@@ -2,14 +2,14 @@ import { el } from "./elements.ts";
 
 const TAB_ID = "gir-tab";
 
-/** Adds the tab next to Changes, or updates it. Does nothing until GitLab's tabs exist. */
+/** Adds the tab next to Changes, or updates it. False if GitLab's Changes tab can't be found. */
 export function showTab(
 	options: Readonly<{ href: string; active: boolean }>,
-): void {
+): boolean {
 	const changes = document.querySelector<HTMLElement>(
 		'.merge-request-tabs [data-testid="diffs-tab"], .merge-request-tabs .diffs-tab',
 	);
-	if (!changes) return;
+	if (!changes) return false;
 	let tab = document.getElementById(TAB_ID);
 	if (!tab) {
 		const anchor = el("a", "", "Incremental changes");
@@ -23,7 +23,7 @@ export function showTab(
 	if (tab.classList.contains("active") !== options.active) {
 		tab.classList.toggle("active", options.active);
 	}
-	if (!anchor) return;
+	if (!anchor) return false;
 	if (options.active) {
 		if (changes.classList.contains("active"))
 			changes.classList.remove("active");
@@ -35,6 +35,7 @@ export function showTab(
 	} else if (anchor.hasAttribute("aria-current")) {
 		anchor.removeAttribute("aria-current");
 	}
+	return true;
 }
 
 /** On the incremental page GitLab's Changes tab must load the page anew to get its own diffs. */

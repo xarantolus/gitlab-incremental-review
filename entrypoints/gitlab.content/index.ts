@@ -1,6 +1,10 @@
 import { defineContentScript } from "wxt/utils/define-content-script";
 import "./style.css";
-import { observeViewed } from "../../src/gitlab/diff-list.ts";
+import {
+	diffList,
+	observeViewed,
+	onViewedClick,
+} from "../../src/gitlab/diff-list.ts";
 import { displayedVersion, readDiffsApp } from "../../src/gitlab/diffs-app.ts";
 import {
 	changesUrl,
@@ -15,6 +19,7 @@ import {
 	startIncrementalView,
 } from "../../src/incremental-view.ts";
 import { createReviewStore } from "../../src/storage/reviews.ts";
+import { createTickCheck } from "../../src/tick-check.ts";
 import { createBar } from "../../src/ui/bar.ts";
 import { reloadForChangesTab, showTab } from "../../src/ui/tab.ts";
 import { showToast } from "../../src/ui/toast.ts";
@@ -52,7 +57,11 @@ export default defineContentScript({
 				href: incrementalUrl(page, currentUrl()),
 				active: incremental && /\/diffs\/?$/.test(location.pathname),
 			});
-		updateTab();
+		if (!updateTab() && document.querySelector("[data-rapid-diffs]")) {
+			showToast(
+				"The Incremental changes tab could not be added, because GitLab's tabs have changed.",
+			);
+		}
 		ctx.addEventListener(window, "wxt:locationchange", updateTab);
 		const tabs = document.querySelector(".merge-request-tabs");
 		if (tabs) {
@@ -76,7 +85,7 @@ export default defineContentScript({
 				},
 			);
 			const app = readDiffsApp(document);
-			if (app) {
+			if (app && diffList(document)) {
 				view = startIncrementalView({
 					app,
 					page,
@@ -92,13 +101,25 @@ export default defineContentScript({
 			}
 		}
 
+		const tickCheck = createTickCheck(
+			() =>
+				showToast(
+					"Your Viewed tick was not saved for incremental changes, because GitLab's page has changed.",
+				),
+			ctx.signal,
+		);
+		onViewedClick(tickCheck.clicked, ctx.signal);
 		const viewed = observeViewed(
 			document.body,
-			async ({ path, headSha, viewed }) => {
+			async ({ element, path, headSha, viewed }) => {
 				const app = readDiffsApp(document);
-				const version = app && displayedVersion(app, headSha, currentUrl());
-				if (!version) return;
+				if (!app) return;
+				const version = displayedVersion(app, headSha, currentUrl());
 				try {
+					if (!version)
+						throw new Error(
+							"This page doesn't show a version of the merge request.",
+						);
 					view?.keepInPlace(path);
 					await (viewed
 						? store.markViewed(path, reviewOf(version))
@@ -109,6 +130,7 @@ export default defineContentScript({
 						`Your review progress for ${path} was not saved. ${reason}`,
 					);
 				}
+				tickCheck.settle(element);
 			},
 		);
 		ctx.onInvalidated(() => viewed.disconnect());

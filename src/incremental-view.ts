@@ -9,6 +9,7 @@ import type { ChangedFile, FileHash, Version } from "./domain/types.ts";
 import {
 	diffElement,
 	diffList,
+	hasKnownFiles,
 	isParallel,
 	observeAddedFiles,
 	parseDiffFile,
@@ -25,6 +26,9 @@ import { createBar } from "./ui/bar.ts";
 import { button, el } from "./ui/elements.ts";
 
 const FULL = "full";
+
+/** By then GitLab has put at least one file on the page, unless it no longer works as expected. */
+const FIRST_FILE_DEADLINE_MS = 15_000;
 
 /** Which diff of a file should be on screen. */
 const wantedDiff = (state: FileState) =>
@@ -56,6 +60,7 @@ export function startIncrementalView(options: {
 	let files: readonly ChangedFile[] | undefined;
 	let state: ReviewState | undefined;
 	let showHidden = false;
+	let unknownPage = false;
 	let refreshing: Promise<void> | undefined;
 	let refreshAgain = false;
 
@@ -156,6 +161,10 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 
 	const showSummary = () => {
 		if (!state) return;
+		if (unknownPage) {
+			bar.show({ kind: "unknown-page", changesUrl });
+			return;
+		}
 		const count = (kind: FileState["kind"]) =>
 			state?.files.filter((s) => s.kind === kind).length;
 		bar.show({
@@ -204,6 +213,17 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 				await store.markViewed(path, reviewOf(version));
 		}
 		if (complete) await store.setImported();
+	};
+
+	const checkPage = (final: boolean) => {
+		const container = list();
+		if (!state?.files.length || !container) return;
+		if (!final && !container.querySelector("diff-file")) return;
+		const hashes = new Set(state.files.map((s) => s.file.hash));
+		const unknown = !hasKnownFiles(container, hashes);
+		if (unknown === unknownPage) return;
+		unknownPage = unknown;
+		showSummary();
 	};
 
 	const compute = async () => {
@@ -259,6 +279,7 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 			} while (refreshAgain);
 			applyToPage();
 			showSummary();
+			checkPage(false);
 			document.documentElement.dataset.gir = "ready";
 		})()
 			.catch((error: unknown) => {
@@ -303,7 +324,11 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 	document.head.append(hiding);
 	list()?.before(bar.element);
 	// GitLab streams files in and rebuilds the list when the view settings change.
-	const observer = observeAddedFiles(list(), applyToPage);
+	const observer = observeAddedFiles(list(), () => {
+		applyToPage();
+		checkPage(false);
+	});
+	const deadline = setTimeout(() => checkPage(true), FIRST_FILE_DEADLINE_MS);
 	const unsubscribe = store.subscribe(() => void refresh());
 	document.addEventListener(
 		"visibilitychange",
@@ -311,6 +336,7 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 		{ signal },
 	);
 	signal.addEventListener("abort", () => {
+		clearTimeout(deadline);
 		observer?.disconnect();
 		unsubscribe();
 		hiding.remove();

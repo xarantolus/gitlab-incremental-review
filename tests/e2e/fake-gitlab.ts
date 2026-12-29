@@ -35,9 +35,13 @@ setTimeout(() => {
 
 /** A small stand-in for GitLab's merge request pages, answering with GitLab's shapes. */
 export async function startFakeGitlab(
-	options: { root?: string; rapidDiffs?: boolean } = {},
+	options: {
+		root?: string;
+		rapidDiffs?: boolean;
+		rewrite?: (html: string) => string;
+	} = {},
 ) {
-	const { root = "", rapidDiffs = true } = options;
+	const { root = "", rapidDiffs = true, rewrite = (html) => html } = options;
 	const versions: Files[] = [];
 	const failures = new Map<string, Failure[]>();
 	const requests: string[] = [];
@@ -114,7 +118,7 @@ export async function startFakeGitlab(
 	const answerFor = (route: string, url: URL) => {
 		const to = Number(url.searchParams.get("diff_id"));
 		const since = url.searchParams.get("start_sha") ?? undefined;
-		if (route === "/diffs") return answer("text/html", page());
+		if (route === "/diffs") return answer("text/html", rewrite(page()));
 		if (route === "/diff_files_metadata") {
 			const diff_files = changed(to, since).map(([path, text]) => ({
 				old_path: path,

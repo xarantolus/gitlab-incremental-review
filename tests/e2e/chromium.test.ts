@@ -243,3 +243,59 @@ describe("incremental changes", { timeout: 40_000 }, () => {
 		await expect.poll(tabsAfterLoad).toBe(0);
 	});
 });
+
+describe("when a GitLab update changes the page", { timeout: 40_000 }, () => {
+	const openChanged = async (rewrite: (html: string) => string) => {
+		await gitlab.close();
+		gitlab = await startFakeGitlab({ rewrite });
+		gitlab.push({ "a.ts": "a1", "b.ts": "b1" });
+		const page = await context.newPage();
+		await page.goto(`${gitlab.changesUrl}?incremental_review=1`);
+		return page;
+	};
+	const toast = (page: Page, text: string) =>
+		page.getByRole("alert").getByText(text).waitFor();
+
+	it("says when a tick could not be saved", async () => {
+		const page = await openChanged((html) =>
+			html.replaceAll('"data-viewed"', '"data-seen"'),
+		);
+		await summary(page).getByText("2 files not viewed yet").waitFor();
+		await tick(page, "a.ts");
+		await toast(page, "tick was not saved");
+	});
+
+	it("says when files can't be matched", async () => {
+		const page = await openChanged((html) =>
+			html.replaceAll('<diff-file id="', '<diff-file id="new-'),
+		);
+		await summary(page)
+			.getByText("different from what this extension knows")
+			.waitFor();
+		expect(await file(page, "a.ts").isVisible()).toBe(true);
+	});
+
+	it("says when the file list is gone", async () => {
+		const page = await openChanged((html) =>
+			html.replaceAll("data-diffs-list", "data-file-list"),
+		);
+		await summary(page).getByText("doesn't have the Changes page").waitFor();
+		expect(await file(page, "a.ts").isVisible()).toBe(true);
+	});
+
+	it("says when its tab can't be added", async () => {
+		const page = await openChanged((html) =>
+			html.replaceAll("diffs-tab", "changes-tab"),
+		);
+		await toast(page, "tab could not be added");
+	});
+
+	it("stays quiet when everything works", async () => {
+		const page = await openChanged((html) => html);
+		await summary(page).getByText("2 files not viewed yet").waitFor();
+		await tick(page, "a.ts");
+		await summary(page).getByText("1 file not viewed yet").waitFor();
+		await page.waitForTimeout(3500);
+		expect(await page.getByRole("alert").count()).toBe(0);
+	});
+});

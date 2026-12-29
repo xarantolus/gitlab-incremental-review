@@ -76,7 +76,45 @@ export function observeAddedFiles(
 	return observer;
 }
 
+/**
+ * Whether the files on the page look the way this extension expects. One recognisable file is
+ * enough: a single odd one is no sign that GitLab changed its page.
+ */
+export function hasKnownFiles(
+	list: HTMLElement,
+	hashes: ReadonlySet<string>,
+): boolean {
+	return [...list.querySelectorAll<HTMLElement>("diff-file")].some(
+		(element) =>
+			hashes.has(element.id) &&
+			fileData(element) !== undefined &&
+			element.querySelector("[data-viewed-checkbox]") !== null,
+	);
+}
+
+// Several marks, so that a click is still noticed when GitLab renames one of them.
+const VIEWED_CHECKBOX =
+	'[data-viewed-checkbox], [data-click="toggleViewed"], input[id^="code-review-"]';
+
+/** Runs for each click on a file's Viewed checkbox, before GitLab handles it. */
+export function onViewedClick(
+	onClick: (file: Element) => void,
+	signal: AbortSignal,
+): void {
+	window.addEventListener(
+		"click",
+		({ target }) => {
+			if (!(target instanceof Element) || !target.matches(VIEWED_CHECKBOX))
+				return;
+			const file = target.closest("diff-file");
+			if (file) onClick(file);
+		},
+		{ capture: true, signal },
+	);
+}
+
 export type ViewedChange = Readonly<{
+	element: HTMLElement;
 	path: FilePath;
 	headSha: CommitSha;
 	viewed: boolean;
@@ -107,6 +145,7 @@ export function observeViewed(
 			const data = starting.has(element) ? undefined : fileData(element);
 			if (!data) continue;
 			onChange({
+				element,
 				path: data.new_path,
 				headSha: data.diff_refs.head_sha,
 				viewed,
