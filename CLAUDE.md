@@ -26,13 +26,14 @@ machine-local notes and wins over this summary.
 
 ## Engineering
 
-- Prefer maintained packages and platform features over hand-rolled code,
-  above all for diffing, diff rendering, syntax highlighting, schemas and
-  extension plumbing. Check maintenance, licence, bundle size and Manifest V3
+- GitLab does the heavy lifting. It computes and renders the diffs and handles
+  comments, drafts and threads; we only choose the version each file starts
+  from. Don't rebuild anything GitLab's page already does.
+- Prefer maintained packages and platform features over hand-rolled code. Check maintenance, licence, bundle size and Manifest V3
   compatibility (no remote code, no `eval`) when adding one.
 - One implementation per behaviour and one source of truth per fact.
 - Every request has a timeout and can be aborted. Coalesce identical in-flight
-  requests and don't refetch just because a component rerendered. Follow
+  requests and don't refetch what is already known. Follow
   pagination to the end; never treat the first page as the whole list.
 - Cache-first where data can change: show what is known at once and refresh
   behind it. A failed refresh keeps what is shown. Content addressed by a
@@ -109,19 +110,21 @@ machine-local notes and wins over this summary.
 - Content scripts run in the isolated world. Use the main world only when a
   page API can't be reached otherwise, and treat everything from it as
   hostile input.
-- Mount UI in a shadow root so styles don't leak either way. Follow GitLab's
-  theme, including dark mode and the user's syntax colours where possible.
+- Diff elements we hand to GitLab live in its page, because its own code has to
+  run them. Our few additions sit next to them with `gir-` classes and GitLab's
+  CSS variables, so they follow its theme and dark mode.
 - GitLab is a single-page app: handle navigation without a reload, elements
   that appear late or get replaced, and back/forward. Wait with observers,
   never with fixed delays. Mounting twice must be harmless.
 - Everything that knows GitLab's DOM lives in one module, prefers stable hooks
   (`data-testid`, ids, URLs) over classes and text, and degrades quietly: if a
   hook is gone, GitLab's own page must keep working.
-- Prefer GitLab's documented API to scraping. Use the user's existing session;
-  never ask for, store or log tokens. Send the CSRF token only to the origin
-  the page came from.
-- Never insert untrusted strings as HTML. File contents, paths, names and
-  comments are untrusted.
+- GitLab's internal page routes (`diff_file`, `diff_files_metadata`) are fine,
+  but only inside `src/gitlab/`, parsed like any outside data and with a clear
+  message when they are missing. Use the user's existing session; never ask
+  for, store or log tokens.
+- Never build HTML from strings. The one exception is a diff GitLab rendered
+  itself, inserted unchanged. Paths, names and messages go in as text.
 - Nothing leaves the browser except requests to the GitLab instance being
   viewed. No analytics. No code or comment content in logs.
 - Write to GitLab only as the direct result of a user action, once per action.
@@ -136,10 +139,11 @@ machine-local notes and wins over this summary.
   lint suppressions. Fix the cause or drop the feature.
 - Small single-purpose modules. Decisions live in pure, testable functions
   without DOM or browser APIs; components only render state.
-- Components don't fetch or parse. Keep props and callbacks stable so
-  unchanged files don't rerender; large diffs render lazily.
+- UI modules don't fetch or parse.
 - Type checking and lint stay at zero.
 - Delete what's unused, including mock data and experiments.
+- Generate project files with their tools (`wxt init`, `biome init`,
+  `npm pkg set`) instead of writing them by hand, then adjust them.
 
 ## Testing
 
@@ -151,7 +155,7 @@ machine-local notes and wins over this summary.
 - Line mapping for comments is tested hardest: added, removed, unchanged,
   renamed, deleted, rebased and moved lines.
 - Wait for a condition, never a fixed time.
-- Find what the user finds: roles, labels, text. No component internals.
+- Find what the user finds: roles, labels, text.
 
 ## UI
 
@@ -168,8 +172,9 @@ machine-local notes and wins over this summary.
 
 ## Git and gate
 
-- Before pushing, run the gate once: format, lint, type check, unit tests,
-  production builds for Chromium and Firefox.
+- Before pushing, run the gate once: `npm run gate` (lint, type check, unit
+  tests, both builds) and `npm run test:e2e` (built extension in Chromium and
+  Firefox against a local fake GitLab).
 - Commit after every feature or fix. Every commit builds on its own. Stage
   files explicitly (never `git add -A`) and check `git show --stat`.
   Imperative, plain-sentence commit messages.

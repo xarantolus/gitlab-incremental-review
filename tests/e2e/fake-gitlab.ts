@@ -1,0 +1,168 @@
+import { createHash } from "node:crypto";
+import { createServer } from "node:http";
+
+type Files = Readonly<Record<string, string>>;
+type Failure = Readonly<{ status: number; headers?: Record<string, string> }>;
+
+const sha1 = (text: string) => createHash("sha1").update(text).digest("hex");
+const escapeHtml = (text: string) =>
+	text.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+
+const PAGE_SCRIPT = `
+const store = "code-review-" + JSON.parse(document.querySelector("[data-rapid-diffs]").dataset.appData).mr_path;
+const ids = () => JSON.parse(localStorage.getItem(store) ?? "[]");
+customElements.define("diff-file-mounted", class extends HTMLElement {
+  connectedCallback() {
+    const file = this.closest("diff-file");
+    const article = file.querySelector("article");
+    const box = file.querySelector("[data-viewed-checkbox]");
+    const id = JSON.parse(file.dataset.fileData).code_review_id;
+    box.disabled = false;
+    box.checked = ids().includes(id);
+    article.toggleAttribute("data-viewed", box.checked);
+    box.addEventListener("click", () => {
+      article.toggleAttribute("data-viewed", box.checked);
+      localStorage.setItem(store, JSON.stringify(box.checked ? [...ids(), id] : ids().filter((i) => i !== id)));
+    });
+  }
+});`;
+
+/** A small stand-in for GitLab's merge request pages, answering with GitLab's shapes. */
+export async function startFakeGitlab(
+	options: { root?: string; rapidDiffs?: boolean } = {},
+) {
+	const { root = "", rapidDiffs = true } = options;
+	const versions: Files[] = [];
+	const failures = new Map<string, Failure[]>();
+	const requests: string[] = [];
+	const mrPath = `${root}/group/shop/-/merge_requests/7`;
+	const head = (number: number) => sha1(`version ${number}`);
+	const base = sha1("target");
+
+	const changed = (to: number, since?: string) => {
+		const now = versions[to - 1] ?? {};
+		const then = since
+			? versions.findIndex((_, i) => head(i + 1) === since)
+			: -1;
+		const before = versions[then] ?? {};
+		return Object.entries(now).filter(([path, text]) => before[path] !== text);
+	};
+
+	const diffFile = (path: string, text: string, to: number, since = base) => {
+		const id = sha1(path + text);
+		const data = {
+			viewer: "text_inline",
+			old_path: path,
+			new_path: path,
+			code_review_id: id,
+			diff_refs: { base_sha: since, start_sha: since, head_sha: head(to) },
+		};
+		return `<diff-file id="${sha1(path)}" data-code-review-id="${id}" data-file-data="${escapeHtml(JSON.stringify(data))}">
+<article><header data-testid="rd-diff-file-header"><h3>${escapeHtml(path)}</h3>
+<label><input type="checkbox" data-viewed-checkbox disabled>Viewed</label></header>
+<div data-file-body><pre>${escapeHtml(since === base ? text : `only new: ${text}`)}</pre></div></article>
+<diff-file-mounted></diff-file-mounted></diff-file>`;
+	};
+
+	const page = () => {
+		const latest = versions.length;
+		const appData = {
+			diff_files_endpoint: `${mrPath}/diff_files_metadata?diff_id=${latest}`,
+			diff_file_endpoint: `${mrPath}/diff_file?diff_id=${latest}`,
+			mr_path: mrPath,
+			show_whitespace: true,
+			versions: {
+				source_versions: versions
+					.map((_, i) => ({
+						id: i + 1,
+						head_sha: head(i + 1),
+						base_sha: base,
+						is_merge_head: false,
+					}))
+					.reverse(),
+			},
+		};
+		const list = changed(latest).map(([path, text]) =>
+			diffFile(path, text, latest),
+		);
+		const rows = changed(latest).map(
+			([path]) =>
+				`<div data-file-row="${sha1(path)}">${escapeHtml(path)}</div>`,
+		);
+		return `<!doctype html><html><head><title>Shop</title>
+<script>window.gon={};gon.relative_url_root="${root}";gon.current_user_id=11;</script></head>
+<body data-project-id="5"><ul class="merge-request-tabs">
+<li class="notes-tab"><a href="${mrPath}">Overview</a></li>
+<li class="diffs-tab active" data-testid="diffs-tab"><a href="${mrPath}/diffs">Changes</a></li></ul>
+<div id="diffs">${
+			rapidDiffs
+				? `<article data-rapid-diffs data-app-data="${escapeHtml(JSON.stringify(appData))}">
+<nav class="mr-tree-list">${rows.join("")}</nav><div data-diffs-list>${list.join("")}</div></article>
+<script>${PAGE_SCRIPT}</script>`
+				: "An older Changes page"
+		}</div></body></html>`;
+	};
+
+	const answer = (type: string, body: string) => ({ type, body });
+	const answerFor = (route: string, url: URL) => {
+		const to = Number(url.searchParams.get("diff_id"));
+		const since = url.searchParams.get("start_sha") ?? undefined;
+		if (route === "/diffs") return answer("text/html", page());
+		if (route === "/diff_files_metadata") {
+			const diff_files = changed(to, since).map(([path, text]) => ({
+				old_path: path,
+				new_path: path,
+				file_hash: sha1(path),
+				code_review_id: sha1(path + text),
+			}));
+			return answer("application/json", JSON.stringify({ diff_files }));
+		}
+		if (route === "/diff_file") {
+			const match = changed(to, since).find(
+				([path]) => path === url.searchParams.get("new_path"),
+			);
+			if (match)
+				return answer("text/html", diffFile(match[0], match[1], to, since));
+		}
+		if (url.pathname === `${root}/api/v4/projects/5/merge_requests/7`) {
+			return answer(
+				"application/json",
+				JSON.stringify({ diff_refs: { head_sha: head(versions.length) } }),
+			);
+		}
+		return undefined;
+	};
+
+	const server = createServer((request, response) => {
+		const url = new URL(request.url ?? "/", "http://localhost");
+		const route = url.pathname.replace(mrPath, "");
+		requests.push(route + url.search);
+		const failure = failures.get(route)?.shift();
+		if (failure) {
+			response.writeHead(failure.status, failure.headers).end();
+			return;
+		}
+		const answer = answerFor(route, url);
+		if (answer)
+			response.writeHead(200, { "content-type": answer.type }).end(answer.body);
+		else response.writeHead(404).end();
+	});
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	const address = server.address();
+	if (!address || typeof address === "string") throw new Error("no port");
+	const origin = `http://127.0.0.1:${address.port}`;
+	return {
+		origin,
+		instance: origin + root,
+		changesUrl: `${origin}${mrPath}/diffs`,
+		requests,
+		push: (files: Files) => void versions.push(files),
+		failNext: (route: string, ...answers: Failure[]) =>
+			void failures.set(route, answers),
+		close: () =>
+			new Promise((resolve) => {
+				server.close(resolve);
+				server.closeAllConnections();
+			}),
+	};
+}

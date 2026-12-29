@@ -130,13 +130,13 @@ export function startIncrementalView(options: {
 	const applyToPage = () => {
 		if (!state) return;
 		const hidden = showHidden ? [] : state.files.filter(isHidden);
-		const css = hidden
-			.map(
-				({ file }) =>
-					`diff-file[id="${file.hash}"],[data-file-row="${file.hash}"]`,
-			)
-			.join(",");
-		const rule = css && `${css}{display:none !important}`;
+		const each = (selector: (hash: FileHash) => string) =>
+			hidden.map(({ file }) => selector(file.hash)).join(",");
+		// GitLab gives each row of its file tree a fixed position, so removing rows would leave gaps.
+		const rule = hidden.length
+			? `${each((hash) => `diff-file[id="${hash}"]`)}{display:none !important}
+${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
+			: "";
 		if (hiding.textContent !== rule) hiding.textContent = rule;
 
 		const container = list();

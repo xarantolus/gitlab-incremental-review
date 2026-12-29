@@ -1,0 +1,217 @@
+import { type BrowserContext, chromium, type Page } from "playwright-core";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { newProfile, prepareExtension } from "./extension.ts";
+import { startFakeGitlab } from "./fake-gitlab.ts";
+
+const executablePath = process.env.CHROMIUM_PATH ?? "/usr/bin/chromium-browser";
+type Gitlab = Awaited<ReturnType<typeof startFakeGitlab>>;
+
+let context: BrowserContext;
+let gitlab: Gitlab;
+let extension: string;
+let profile: string;
+
+const launch = async () => {
+	context = await chromium.launchPersistentContext(profile, {
+		executablePath,
+		headless: true,
+		args: [
+			`--disable-extensions-except=${extension}`,
+			`--load-extension=${extension}`,
+		],
+	});
+	context.setDefaultTimeout(8000);
+};
+
+beforeEach(async () => {
+	gitlab = await startFakeGitlab({ root: "/gitlab" });
+	extension = await prepareExtension("chrome-mv3", "http://127.0.0.1/*");
+	profile = await newProfile();
+	await launch();
+});
+
+afterEach(async () => {
+	await context.close();
+	await gitlab.close();
+});
+
+const file = (page: Page, path: string) =>
+	page
+		.locator("diff-file")
+		.filter({ has: page.getByRole("heading", { name: path, exact: true }) });
+const tick = (page: Page, path: string) =>
+	file(page, path).getByLabel("Viewed").click();
+const summary = (page: Page) => page.getByRole("status");
+
+const openIncremental = async (target: Gitlab = gitlab) => {
+	const page = await context.newPage();
+	await page.goto(target.changesUrl);
+	await page.getByRole("link", { name: "Incremental changes" }).click();
+	return page;
+};
+
+const reviewedOnce = async () => {
+	gitlab.push({ "a.ts": "a1", "b.ts": "b1" });
+	const page = await openIncremental();
+	await summary(page).getByText("2 files not viewed yet").waitFor();
+	await tick(page, "a.ts");
+	await tick(page, "b.ts");
+	await summary(page).getByText("Nothing changed").waitFor();
+	gitlab.push({ "a.ts": "a2", "b.ts": "b1", "c.ts": "c1" });
+	return page;
+};
+
+describe("incremental changes", { timeout: 40_000 }, () => {
+	it("shows only what changed, also after a browser restart", async () => {
+		await reviewedOnce();
+		await context.close();
+		await launch();
+		const page = await openIncremental();
+		await file(page, "a.ts").getByText("only new: a2").waitFor();
+		await file(page, "a.ts").getByText("Changes since version 1.").waitFor();
+		expect(await file(page, "b.ts").isVisible()).toBe(false);
+		const opacityInTree = (name: string) =>
+			page
+				.locator(".mr-tree-list")
+				.getByText(name)
+				.evaluate((row) => Number(getComputedStyle(row).opacity));
+		expect(await opacityInTree("a.ts")).toBe(1);
+		expect(await opacityInTree("b.ts")).toBeLessThan(1);
+		expect(await file(page, "c.ts").getByText("c1").isVisible()).toBe(true);
+		await page.getByRole("button", { name: "Show" }).click();
+		expect(await file(page, "b.ts").isVisible()).toBe(true);
+	});
+
+	it("keeps two instances apart", async () => {
+		await reviewedOnce();
+		const other = await startFakeGitlab();
+		other.push({ "a.ts": "a1", "b.ts": "b1" });
+		const page = await openIncremental(other);
+		await summary(page).getByText("2 files not viewed yet").waitFor();
+		await other.close();
+	});
+
+	it("updates another tab when a file is ticked", async () => {
+		await reviewedOnce();
+		const [first, second] = [await openIncremental(), await openIncremental()];
+		await file(second, "a.ts").getByText("only new: a2").waitFor();
+		await file(first, "a.ts").getByText("only new: a2").waitFor();
+		await tick(first, "a.ts");
+		await file(second, "a.ts").waitFor({ state: "hidden" });
+		expect(await file(first, "a.ts").isVisible()).toBe(true);
+		await tick(first, "a.ts");
+		await file(second, "a.ts").getByText("only new: a2").waitFor();
+	});
+
+	it("counts files ticked in GitLab before the extension was used", async () => {
+		gitlab.push({ "a.ts": "a1", "b.ts": "b1" });
+		const page = await context.newPage();
+		const { pathname } = new URL(gitlab.changesUrl);
+		await page.goto(gitlab.changesUrl);
+		const id = await file(page, "a.ts").getAttribute("data-code-review-id");
+		await page.evaluate(
+			([key, value]) => localStorage.setItem(key ?? "", value ?? ""),
+			[`code-review-${pathname.replace(/\/diffs$/, "")}`, JSON.stringify([id])],
+		);
+		await page.getByRole("link", { name: "Incremental changes" }).click();
+		await summary(page).getByText("1 file not viewed yet").waitFor();
+		await file(page, "a.ts").waitFor({ state: "hidden" });
+	});
+
+	it("asks again about a file that returned to content ticked long ago", async () => {
+		await reviewedOnce();
+		let page = await openIncremental();
+		await file(page, "a.ts").getByText("only new: a2").waitFor();
+		await tick(page, "a.ts");
+		gitlab.push({ "a.ts": "a1", "b.ts": "b1" });
+		page = await openIncremental();
+		await file(page, "a.ts").getByText("only new: a1").waitFor();
+		expect(await file(page, "a.ts").getByLabel("Viewed").isChecked()).toBe(
+			false,
+		);
+		await tick(page, "a.ts");
+		await summary(page).getByText("Nothing changed").waitFor();
+	});
+
+	it("offers a retry when the file list can't be loaded", async () => {
+		gitlab.push({ "a.ts": "a1" });
+		gitlab.failNext("/diff_files_metadata", { status: 500 });
+		const page = await openIncremental();
+		await summary(page).getByText("could not be loaded").waitFor();
+		expect(await file(page, "a.ts").isVisible()).toBe(false);
+		await page.getByRole("button", { name: "Retry" }).click();
+		await summary(page).getByText("1 file not viewed yet").waitFor();
+	});
+
+	it("offers a retry for a single file", async () => {
+		await reviewedOnce();
+		gitlab.failNext("/diff_file", { status: 502 });
+		const page = await openIncremental();
+		const failure = page.getByRole("alert").filter({ hasText: "a.ts" });
+		await failure.getByText("502").waitFor();
+		await failure.getByRole("button", { name: "Retry" }).click();
+		await file(page, "a.ts").getByText("only new: a2").waitFor();
+		expect(await failure.count()).toBe(0);
+	});
+
+	it("waits when GitLab asks it to slow down", async () => {
+		await reviewedOnce();
+		gitlab.failNext("/diff_file", {
+			status: 429,
+			headers: { "retry-after": "1" },
+		});
+		const page = await openIncremental();
+		await file(page, "a.ts").getByText("only new: a2").waitFor();
+		expect(
+			gitlab.requests.filter((r) => r.startsWith("/diff_file?")),
+		).toHaveLength(2);
+	});
+
+	it("says when a newer version was pushed", async () => {
+		gitlab.push({ "a.ts": "a1" });
+		const page = await openIncremental();
+		await summary(page).getByText("1 file not viewed yet").waitFor();
+		gitlab.push({ "a.ts": "a2" });
+		await page.evaluate(() =>
+			document.dispatchEvent(new Event("visibilitychange")),
+		);
+		await page.getByRole("alert").getByText("newer version").waitFor();
+	});
+
+	it("explains when GitLab has no supported Changes page", async () => {
+		const old = await startFakeGitlab({ rapidDiffs: false });
+		const page = await openIncremental(old);
+		await summary(page).getByText("doesn't have the Changes page").waitFor();
+		expect(await page.getByText("An older Changes page").isVisible()).toBe(
+			true,
+		);
+		await old.close();
+	});
+
+	it("works on a host the user added, until access is taken away", async () => {
+		// Access from the first launch stays granted when the build that asked for it is replaced by
+		// the real one, where the same host is an optional permission.
+		await context.close();
+		await prepareExtension("chrome-mv3", undefined, extension);
+		await launch();
+		gitlab.push({ "a.ts": "a1" });
+		const page = await context.newPage();
+		const tab = page.getByRole("link", { name: "Incremental changes" });
+		const tabsAfterLoad = async () => {
+			await page.goto(gitlab.changesUrl);
+			await page.waitForTimeout(200);
+			return tab.count();
+		};
+		await expect.poll(tabsAfterLoad).toBe(1);
+		await tab.click();
+		await summary(page).getByText("1 file not viewed yet").waitFor();
+
+		const worker =
+			context.serviceWorkers()[0] ??
+			(await context.waitForEvent("serviceworker"));
+		await worker.evaluate(
+			'chrome.permissions.remove({ origins: ["http://127.0.0.1/*"] })',
+		);
+		await expect.poll(tabsAfterLoad).toBe(0);
+	});
+});
