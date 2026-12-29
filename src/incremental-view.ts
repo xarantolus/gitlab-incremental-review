@@ -1,0 +1,308 @@
+import {
+	type FileState,
+	type ReviewState,
+	reviewState,
+	versionsToCompare,
+} from "./domain/file-states.ts";
+import type { ChangedFile, FileHash, Version } from "./domain/types.ts";
+import {
+	diffElement,
+	diffList,
+	isParallel,
+	parseDiffFile,
+} from "./gitlab/diff-list.ts";
+import { type DiffsApp, gitlabViewedIds } from "./gitlab/diffs-app.ts";
+import type { MergeRequestPage } from "./gitlab/page.ts";
+import {
+	fetchChangedFiles,
+	fetchDiffFile,
+	fetchHead,
+} from "./gitlab/requests.ts";
+import type { ReviewStore } from "./storage/reviews.ts";
+import { createBar } from "./ui/bar.ts";
+import { button, el } from "./ui/elements.ts";
+
+const FULL = "full";
+
+/** Which diff of a file should be on screen. */
+const wantedDiff = (state: FileState) =>
+	state.kind === "changed" ? state.since.headSha : FULL;
+
+const messageOf = (error: unknown) =>
+	error instanceof Error ? error.message : String(error);
+
+export type IncrementalView = Readonly<{
+	/** Keeps a file in place although it was just ticked here. */
+	keepInPlace(path: string): void;
+}>;
+
+/** Turns GitLab's Changes page into the incremental one. */
+export function startIncrementalView(options: {
+	app: DiffsApp;
+	page: MergeRequestPage;
+	store: ReviewStore;
+	changesUrl: string;
+	signal: AbortSignal;
+}): IncrementalView {
+	const { app, page, store, changesUrl, signal } = options;
+	const latest = app.versions[0];
+	const bar = createBar();
+	const hiding = el("style", "");
+	const kept = new Set<string>();
+	const failed = new Map<FileHash, HTMLElement>();
+	const changesSince = new Map<Version["headSha"], readonly ChangedFile[]>();
+	let files: readonly ChangedFile[] | undefined;
+	let state: ReviewState | undefined;
+	let showHidden = false;
+	let refreshing: Promise<void> | undefined;
+	let refreshAgain = false;
+
+	const list = () => diffList(document);
+
+	const isHidden = (s: FileState) =>
+		s.kind === "unchanged" && !kept.has(s.file.newPath);
+
+	const noteFor = (s: FileState): HTMLElement | undefined => {
+		if (s.kind !== "changed") return undefined;
+		const note = el(
+			"div",
+			"gir-file-note",
+			`Changes since version ${s.since.number}.`,
+		);
+		if (s.rebased) {
+			note.append(
+				"The target branch was updated in between, so some lines may come from there.",
+			);
+		}
+		return note;
+	};
+
+	const loadDiff = async (s: FileState, element: HTMLElement) => {
+		const wanted = wantedDiff(s);
+		const { hash } = s.file;
+		failed.get(hash)?.remove();
+		failed.delete(hash);
+		element.dataset.girPending = wanted;
+		try {
+			const viewedIds = gitlabViewedIds(app, localStorage);
+			const source = s.kind === "changed" ? s.change : s.file;
+			const html = await fetchDiffFile(
+				app,
+				{
+					to: latest.id,
+					file: source,
+					parallel: isParallel(element),
+					...(s.kind === "changed" ? { since: s.since.headSha } : {}),
+				},
+				signal,
+			);
+			// A file can return to content that was ticked in GitLab long ago. It still needs a look.
+			const reviewId =
+				s.kind === "changed" && viewedIds.has(s.file.codeReviewId)
+					? `${s.file.codeReviewId}-${s.since.headSha.slice(0, 8)}`
+					: s.file.codeReviewId;
+			const note = noteFor(s);
+			const parsed = parseDiffFile(html, {
+				file: s.file,
+				reviewId,
+				...(note ? { note } : {}),
+			});
+			if (!parsed)
+				throw new Error("GitLab sent a diff this extension can't read.");
+			if (!element.isConnected || element.dataset.girPending !== wanted) return;
+			parsed.element.dataset.girDiff = wanted;
+			element.replaceWith(parsed.nodes);
+		} catch (error) {
+			if (signal.aborted || !element.isConnected) return;
+			const box = el(
+				"div",
+				"gir-file-failed",
+				el("strong", "", s.file.newPath),
+				`could not be loaded. ${messageOf(error)}`,
+				button("Retry", () => void loadDiff(s, element)),
+			);
+			box.setAttribute("role", "alert");
+			failed.set(hash, box);
+			element.before(box);
+		}
+	};
+
+	const applyToPage = () => {
+		if (!state) return;
+		const hidden = showHidden ? [] : state.files.filter(isHidden);
+		const css = hidden
+			.map(
+				({ file }) =>
+					`diff-file[id="${file.hash}"],[data-file-row="${file.hash}"]`,
+			)
+			.join(",");
+		const rule = css && `${css}{display:none !important}`;
+		if (hiding.textContent !== rule) hiding.textContent = rule;
+
+		const container = list();
+		if (!container) return;
+		for (const s of state.files) {
+			if (s.kind === "unchanged") continue;
+			const element = diffElement(container, s.file.hash);
+			if (!element) continue;
+			const wanted = wantedDiff(s);
+			const current =
+				element.dataset.girPending ?? element.dataset.girDiff ?? FULL;
+			if (current !== wanted) void loadDiff(s, element);
+		}
+	};
+
+	const showSummary = () => {
+		if (!state) return;
+		const count = (kind: FileState["kind"]) =>
+			state?.files.filter((s) => s.kind === kind).length;
+		bar.show({
+			kind: "ready",
+			newCount: (count("new") ?? 0) + (count("viewed-version-gone") ?? 0),
+			changedCount: count("changed") ?? 0,
+			hiddenCount: state.files.filter(isHidden).length,
+			showHidden,
+			noLongerChanged: state.noLongerChanged,
+			onToggleHidden: () => {
+				showHidden = !showHidden;
+				applyToPage();
+				showSummary();
+			},
+		});
+	};
+
+	const compute = async () => {
+		files ??= await fetchChangedFiles(app, { to: latest.id }, signal);
+		const decide = async () => {
+			const { logs, unreadable } = await store.load();
+			await Promise.all(
+				versionsToCompare(logs, app.versions, latest)
+					.filter((v) => !changesSince.has(v.headSha))
+					.map(async (v) => {
+						const range = { to: latest.id, since: v.headSha };
+						changesSince.set(
+							v.headSha,
+							await fetchChangedFiles(app, range, signal),
+						);
+					}),
+			);
+			const result = reviewState({
+				files: files ?? [],
+				logs,
+				changes: changesSince,
+				versions: app.versions,
+				latest,
+			});
+			return { result, unreadable };
+		};
+
+		let { result, unreadable } = await decide();
+		if (!state) {
+			// Ticks made in GitLab before the extension was installed count from this version on.
+			const viewedIds = gitlabViewedIds(app, localStorage);
+			const adopted = result.files.filter(
+				({ kind, file }) =>
+					kind === "new" &&
+					viewedIds.has(file.codeReviewId) &&
+					!unreadable.includes(file.newPath),
+			);
+			for (const { file } of adopted)
+				await store.markViewed(file.newPath, reviewOf(latest));
+			if (adopted.length) ({ result, unreadable } = await decide());
+		}
+		state = result;
+		if (unreadable.length) {
+			bar.notice(
+				`The saved review progress of these files can't be read and was left untouched: ${unreadable.join(", ")}.`,
+			);
+		}
+		const gone = result.files.filter((s) => s.kind === "viewed-version-gone");
+		if (gone.length) {
+			bar.notice(
+				`The version you viewed is no longer available, so these files are shown in full: ${gone.map((s) => s.file.newPath).join(", ")}.`,
+			);
+		}
+	};
+
+	const refresh = (): Promise<void> => {
+		if (refreshing) {
+			refreshAgain = true;
+			return refreshing;
+		}
+		refreshing = (async () => {
+			do {
+				refreshAgain = false;
+				await compute();
+			} while (refreshAgain);
+			applyToPage();
+			showSummary();
+			document.documentElement.dataset.gir = "ready";
+		})()
+			.catch((error: unknown) => {
+				if (signal.aborted) return;
+				if (state) {
+					bar.notice(
+						`Review progress could not be refreshed. ${messageOf(error)}`,
+					);
+					return;
+				}
+				document.documentElement.dataset.gir = "failed";
+				bar.show({
+					kind: "failed",
+					message: messageOf(error),
+					changesUrl,
+					onRetry: start,
+				});
+			})
+			.finally(() => {
+				refreshing = undefined;
+			});
+		return refreshing;
+	};
+
+	const start = () => {
+		document.documentElement.dataset.gir = "loading";
+		bar.show({ kind: "loading" });
+		void refresh();
+	};
+
+	const checkForNewVersion = async () => {
+		if (document.visibilityState !== "visible") return;
+		const head = await fetchHead(page.ref, signal).catch(() => undefined);
+		if (head && head !== latest.headSha) {
+			bar.notice(
+				"A newer version was pushed.",
+				button("Reload", () => location.reload()),
+			);
+		}
+	};
+
+	document.head.append(hiding);
+	list()?.before(bar.element);
+	// GitLab streams files in and rebuilds the list when the view settings change.
+	const observer = new MutationObserver(applyToPage);
+	const container = list();
+	if (container) observer.observe(container, { childList: true });
+	const unsubscribe = store.subscribe(() => void refresh());
+	document.addEventListener(
+		"visibilitychange",
+		() => void checkForNewVersion(),
+		{ signal },
+	);
+	signal.addEventListener("abort", () => {
+		observer.disconnect();
+		unsubscribe();
+		hiding.remove();
+		bar.element.remove();
+		delete document.documentElement.dataset.gir;
+	});
+	start();
+
+	return { keepInPlace: (path) => void kept.add(path) };
+}
+
+export const reviewOf = (version: Version) => ({
+	headSha: version.headSha,
+	diffId: version.id,
+	viewedAt: new Date().toISOString(),
+});

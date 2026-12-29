@@ -1,0 +1,156 @@
+import pLimit from "p-limit";
+import { z } from "zod";
+import {
+	type ChangedFile,
+	CodeReviewId,
+	CommitSha,
+	type DiffId,
+	FileHash,
+	FilePath,
+	type MergeRequestRef,
+} from "../domain/types.ts";
+import type { DiffsApp } from "./diffs-app.ts";
+
+const TIMEOUT_MS = 30_000;
+const PARALLEL_REQUESTS = 6;
+const MAX_ATTEMPTS = 4;
+
+export class RequestError extends Error {
+	override readonly name = "RequestError";
+}
+
+const limit = pLimit(PARALLEL_REQUESTS);
+
+const sleep = (ms: number, signal: AbortSignal) =>
+	new Promise<void>((resolve, reject) => {
+		const timer = setTimeout(resolve, ms);
+		signal.addEventListener("abort", () => {
+			clearTimeout(timer);
+			reject(signal.reason);
+		});
+	});
+
+async function send(
+	url: URL,
+	accept: string,
+	signal: AbortSignal,
+): Promise<Response> {
+	for (let attempt = 1; ; attempt++) {
+		let response: Response;
+		try {
+			response = await fetch(url, {
+				credentials: "include",
+				headers: { accept, "x-requested-with": "XMLHttpRequest" },
+				signal: AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]),
+			});
+		} catch (error) {
+			signal.throwIfAborted();
+			const timedOut =
+				error instanceof DOMException && error.name === "TimeoutError";
+			throw new RequestError(
+				timedOut
+					? "GitLab took too long to answer."
+					: "GitLab could not be reached.",
+			);
+		}
+		if (response.ok) return response;
+		const wait = Number(response.headers.get("retry-after"));
+		if (response.status !== 429 || attempt === MAX_ATTEMPTS) {
+			throw new RequestError(
+				`GitLab answered with ${response.status} ${response.statusText}`.trim(),
+			);
+		}
+		await sleep((wait > 0 ? wait : 10 * attempt) * 1000, signal);
+	}
+}
+
+const get = <T>(
+	url: URL,
+	accept: string,
+	signal: AbortSignal,
+	read: (r: Response) => Promise<T>,
+) =>
+	limit(async () => {
+		signal.throwIfAborted();
+		return read(await send(url, accept, signal));
+	});
+
+const getJson = (url: URL, signal: AbortSignal): Promise<unknown> =>
+	get(url, "application/json", signal, (r) => r.json());
+
+const DiffFile = z
+	.object({
+		old_path: FilePath,
+		new_path: FilePath,
+		file_hash: FileHash,
+		code_review_id: CodeReviewId,
+	})
+	.transform(
+		(f): ChangedFile => ({
+			oldPath: f.old_path,
+			newPath: f.new_path,
+			hash: f.file_hash,
+			codeReviewId: f.code_review_id,
+		}),
+	);
+
+type Range = Readonly<{ to: DiffId; since?: CommitSha }>;
+
+function rangeUrl(endpoint: string, { to, since }: Range): URL {
+	const url = new URL(endpoint, location.origin);
+	url.searchParams.delete("diff_head");
+	url.searchParams.set("diff_id", String(to));
+	if (since) url.searchParams.set("start_sha", since);
+	return url;
+}
+
+export async function fetchChangedFiles(
+	app: DiffsApp,
+	range: Range,
+	signal: AbortSignal,
+): Promise<readonly ChangedFile[]> {
+	const body = z
+		.object({ diff_files: z.array(z.unknown()) })
+		.safeParse(await getJson(rangeUrl(app.filesEndpoint, range), signal));
+	if (!body.success)
+		throw new RequestError(
+			"GitLab sent a file list this extension can't read.",
+		);
+	return body.data.diff_files.map((raw) => {
+		const file = DiffFile.safeParse(raw);
+		// Skipping a file would look like "nothing to review", so an unreadable one fails the list.
+		if (!file.success)
+			throw new RequestError("GitLab sent a file this extension can't read.");
+		return file.data;
+	});
+}
+
+export function fetchDiffFile(
+	app: DiffsApp,
+	request: Range & Readonly<{ file: ChangedFile; parallel: boolean }>,
+	signal: AbortSignal,
+): Promise<string> {
+	const url = rangeUrl(app.fileEndpoint, request);
+	url.searchParams.set("old_path", request.file.oldPath);
+	url.searchParams.set("new_path", request.file.newPath);
+	url.searchParams.set(
+		"ignore_whitespace_changes",
+		String(!app.showWhitespace),
+	);
+	if (request.parallel) url.searchParams.set("view", "parallel");
+	return get(url, "text/html", signal, (r) => r.text());
+}
+
+const MergeRequest = z.object({ diff_refs: z.object({ head_sha: CommitSha }) });
+
+/** The head of the newest version, or undefined if GitLab doesn't say. */
+export async function fetchHead(
+	mr: MergeRequestRef,
+	signal: AbortSignal,
+): Promise<CommitSha | undefined> {
+	const url = new URL(
+		`${mr.instance}/api/v4/projects/${mr.project}/merge_requests/${mr.iid}`,
+	);
+	return MergeRequest.safeParse(await getJson(url, signal)).data?.diff_refs
+		.head_sha;
+}

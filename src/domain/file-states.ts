@@ -1,0 +1,97 @@
+import type {
+	ChangedFile,
+	CommitSha,
+	FilePath,
+	ReviewLog,
+	ReviewLogs,
+	Version,
+} from "./types.ts";
+
+export type FileState = Readonly<{ file: ChangedFile }> &
+	(
+		| Readonly<{ kind: "new" }>
+		| Readonly<{ kind: "unchanged" }>
+		| Readonly<{
+				kind: "changed";
+				since: Version;
+				change: ChangedFile;
+				rebased: boolean;
+		  }>
+		| Readonly<{ kind: "viewed-version-gone" }>
+	);
+
+export type ReviewState = Readonly<{
+	files: readonly FileState[];
+	/** Viewed files that no longer differ from the target branch. */
+	noLongerChanged: readonly FilePath[];
+}>;
+
+/** Files changed since a version, keyed by that version's head. */
+export type ChangesSince = ReadonlyMap<CommitSha, readonly ChangedFile[]>;
+
+const lastReview = (log: ReviewLog) => log[log.length - 1] ?? log[0];
+
+/** The older versions whose changes must be known before `reviewState` can decide. */
+export function versionsToCompare(
+	logs: ReviewLogs,
+	versions: readonly Version[],
+	latest: Version,
+): readonly Version[] {
+	const viewed = new Set(
+		[...logs.values()].map((log) => lastReview(log).headSha),
+	);
+	viewed.delete(latest.headSha);
+	return [...viewed].flatMap(
+		(sha) => versions.find((v) => v.headSha === sha) ?? [],
+	);
+}
+
+export function reviewState(input: {
+	files: readonly ChangedFile[];
+	logs: ReviewLogs;
+	changes: ChangesSince;
+	versions: readonly Version[];
+	latest: Version;
+}): ReviewState {
+	const { files, logs, changes, versions, latest } = input;
+	const renamedTo = (path: FilePath, log: ReviewLog, newPath?: FilePath) =>
+		changes
+			.get(lastReview(log).headSha)
+			?.some(
+				(c) =>
+					c.oldPath === path &&
+					c.newPath !== path &&
+					(newPath === undefined || c.newPath === newPath),
+			) ?? false;
+
+	const findLog = (file: ChangedFile): ReviewLog | undefined =>
+		logs.get(file.newPath) ??
+		[...logs].find(([path, log]) => renamedTo(path, log, file.newPath))?.[1];
+
+	const states = files.map((file): FileState => {
+		const log = findLog(file);
+		if (!log) return { kind: "new", file };
+		const { headSha } = lastReview(log);
+		if (headSha === latest.headSha) return { kind: "unchanged", file };
+		const since = versions.find((v) => v.headSha === headSha);
+		const changed = changes.get(headSha);
+		if (!since || !changed) return { kind: "viewed-version-gone", file };
+		const change = changed.find((c) => c.newPath === file.newPath);
+		if (!change) return { kind: "unchanged", file };
+		return {
+			kind: "changed",
+			file,
+			since,
+			change,
+			rebased: since.baseSha !== latest.baseSha,
+		};
+	});
+
+	const current = new Set(files.map((f) => f.newPath));
+	return {
+		files: states,
+		noLongerChanged: [...logs]
+			.filter(([path, log]) => !current.has(path) && !renamedTo(path, log))
+			.map(([path]) => path),
+	};
+}

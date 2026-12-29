@@ -1,0 +1,116 @@
+import { defineContentScript } from "wxt/utils/define-content-script";
+import "./style.css";
+import { observeViewed } from "../../src/gitlab/diff-list.ts";
+import { displayedVersion, readDiffsApp } from "../../src/gitlab/diffs-app.ts";
+import {
+	changesUrl,
+	incrementalUrl,
+	isIncrementalUrl,
+	isMergeRequestUrl,
+	readPage,
+} from "../../src/gitlab/page.ts";
+import {
+	type IncrementalView,
+	reviewOf,
+	startIncrementalView,
+} from "../../src/incremental-view.ts";
+import { createReviewStore } from "../../src/storage/reviews.ts";
+import { createBar } from "../../src/ui/bar.ts";
+import { reloadForChangesTab, showTab } from "../../src/ui/tab.ts";
+import { showToast } from "../../src/ui/toast.ts";
+
+const currentUrl = () => new URL(location.href);
+
+const domReady = () =>
+	new Promise<void>((resolve) => {
+		if (document.readyState !== "loading") resolve();
+		else
+			document.addEventListener("DOMContentLoaded", () => resolve(), {
+				once: true,
+			});
+	});
+
+export default defineContentScript({
+	matches: ["https://gitlab.com/*"],
+	runAt: "document_start",
+	async main(ctx) {
+		if (!isMergeRequestUrl(currentUrl())) return;
+		const incremental = isIncrementalUrl(currentUrl());
+		if (incremental) document.documentElement.dataset.gir = "loading";
+		await domReady();
+
+		const page = readPage(document, currentUrl());
+		if (!page) {
+			delete document.documentElement.dataset.gir;
+			return;
+		}
+		const store = createReviewStore(page.ref);
+		const changes = changesUrl(page, currentUrl());
+
+		const updateTab = () =>
+			showTab({
+				href: incrementalUrl(page, currentUrl()),
+				active: incremental && /\/diffs\/?$/.test(location.pathname),
+			});
+		updateTab();
+		ctx.addEventListener(window, "wxt:locationchange", updateTab);
+		const tabs = document.querySelector(".merge-request-tabs");
+		if (tabs) {
+			const observer = new MutationObserver(updateTab);
+			observer.observe(tabs, {
+				subtree: true,
+				childList: true,
+				attributeFilter: ["class"],
+			});
+			ctx.onInvalidated(() => observer.disconnect());
+		}
+
+		let view: IncrementalView | undefined;
+		if (incremental) {
+			window.addEventListener(
+				"click",
+				(event) => reloadForChangesTab(event, changes),
+				{
+					capture: true,
+					signal: ctx.signal,
+				},
+			);
+			const app = readDiffsApp(document);
+			if (app) {
+				view = startIncrementalView({
+					app,
+					page,
+					store,
+					changesUrl: changes,
+					signal: ctx.signal,
+				});
+			} else {
+				delete document.documentElement.dataset.gir;
+				const bar = createBar();
+				bar.show({ kind: "unsupported", changesUrl: changes });
+				document.querySelector("#diffs")?.before(bar.element);
+			}
+		}
+
+		const viewed = observeViewed(
+			document.body,
+			async ({ path, headSha, viewed }) => {
+				const app = readDiffsApp(document);
+				const version = app && displayedVersion(app, headSha, currentUrl());
+				if (!version) return;
+				try {
+					view?.keepInPlace(path);
+					await (viewed
+						? store.markViewed(path, reviewOf(version))
+						: store.undoViewed(path));
+				} catch (error) {
+					const reason = error instanceof Error ? error.message : String(error);
+					showToast(
+						`Your review progress for ${path} was not saved. ${reason}`,
+					);
+				}
+			},
+		);
+		ctx.onInvalidated(() => viewed.disconnect());
+	},
+});

@@ -1,0 +1,82 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { fakeBrowser } from "wxt/testing/fake-browser";
+import {
+	InstanceUrl,
+	type MergeRequestRef,
+	MrIid,
+	ProjectId,
+	UserId,
+} from "../../src/domain/types.ts";
+import { createReviewStore } from "../../src/storage/reviews.ts";
+import { path, review } from "./support.ts";
+
+const mr = (instance = "https://gitlab.example.com"): MergeRequestRef => ({
+	instance: InstanceUrl.parse(instance),
+	user: UserId.parse(1),
+	project: ProjectId.parse(2),
+	iid: MrIid.parse(3),
+});
+const a = path("src/a|b.ts");
+const recordKey = "reviews|https://gitlab.example.com|1|2|3|src/a|b.ts";
+
+beforeEach(() => fakeBrowser.reset());
+
+describe("review progress", () => {
+	it("is there again in a new tab", async () => {
+		await createReviewStore(mr()).markViewed(a, review(1));
+		await createReviewStore(mr()).markViewed(a, review(2));
+		const { logs } = await createReviewStore(mr()).load();
+		expect(logs.get(a)?.map((r) => r.diffId)).toEqual([1, 2]);
+	});
+
+	it("returns to the previous review when the tick is taken back", async () => {
+		const store = createReviewStore(mr());
+		await store.markViewed(a, review(1));
+		await store.markViewed(a, review(2));
+		await store.undoViewed(a);
+		expect((await store.load()).logs.get(a)?.map((r) => r.diffId)).toEqual([1]);
+		await store.undoViewed(a);
+		expect((await store.load()).logs.size).toBe(0);
+	});
+
+	it("ends up as last clicked after quick ticking and unticking", async () => {
+		const store = createReviewStore(mr());
+		await Promise.all([
+			store.markViewed(a, review(1)),
+			store.undoViewed(a),
+			store.markViewed(a, review(2)),
+		]);
+		expect((await store.load()).logs.get(a)?.map((r) => r.diffId)).toEqual([2]);
+	});
+
+	it("keeps the same ids on two instances apart", async () => {
+		await createReviewStore(mr()).markViewed(a, review(1));
+		for (const other of [
+			"https://gitlab.com",
+			"https://gitlab.example.com/gitlab",
+		]) {
+			expect((await createReviewStore(mr(other)).load()).logs.size).toBe(0);
+		}
+	});
+
+	it("never overwrites a record it can't read", async () => {
+		const broken = { v: 99, reviews: "from the future" };
+		await fakeBrowser.storage.local.set({ [recordKey]: broken });
+		const store = createReviewStore(mr());
+		expect((await store.load()).unreadable).toEqual([a]);
+		await expect(store.markViewed(a, review(1))).rejects.toThrow("Unreadable");
+		await expect(store.undoViewed(a)).rejects.toThrow("Unreadable");
+		expect((await fakeBrowser.storage.local.get(recordKey))[recordKey]).toEqual(
+			broken,
+		);
+	});
+
+	it("tells other tabs about changes to this merge request only", async () => {
+		const changed = vi.fn();
+		createReviewStore(mr()).subscribe(changed);
+		await createReviewStore(mr("https://gitlab.com")).markViewed(a, review(1));
+		expect(changed).not.toHaveBeenCalled();
+		await createReviewStore(mr()).markViewed(a, review(1));
+		expect(changed).toHaveBeenCalledOnce();
+	});
+});

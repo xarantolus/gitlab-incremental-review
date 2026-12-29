@@ -1,0 +1,37 @@
+{
+	"name": "gitlab-incremental-review",
+	"version": "0.1.0",
+	"private": true,
+	"description": "Review only what changed in each GitLab file since you last marked it as viewed.",
+	"type": "module",
+	"scripts": {
+		"dev": "wxt",
+		"dev:firefox": "wxt -b firefox --mv3",
+		"build": "wxt build",
+		"build:firefox": "wxt build -b firefox --mv3",
+		"zip": "wxt zip",
+		"zip:firefox": "wxt zip -b firefox --mv3",
+		"compile": "wxt prepare && tsc --noEmit",
+		"postinstall": "wxt prepare",
+		"test": "vitest run tests/unit",
+		"lint": "biome check .",
+		"format": "biome check --write .",
+		"gate": "npm run lint && npm run compile && npm test && npm run build && npm run build:firefox"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "^2.6.12",
+		"playwright-core": "^1.66.1",
+		"puppeteer-core": "^26.3.0",
+		"typescript": "^5.9.3",
+		"vite": "^8.1.5",
+		"vitest": "^5.1.2",
+		"web-ext": "^10.5.0",
+		"wxt": "^0.21.3"
+	},
+	"dependencies": {
+		"p-limit": "^7.3.3",
+		"webext-dynamic-content-scripts": "^10.0.5",
+		"webext-permission-toggle": "^7.1.1",
+		"zod": "^4.6.7"
+	}
+}

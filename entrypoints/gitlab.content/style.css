@@ -1,0 +1,71 @@
+html[data-gir="loading"] [data-diffs-list],
+html[data-gir="failed"] [data-diffs-list],
+html[data-gir="loading"] .mr-tree-list,
+html[data-gir="failed"] .mr-tree-list {
+	visibility: hidden;
+}
+
+diff-file[data-gir-pending] {
+	display: block;
+	opacity: 0.4;
+}
+
+diff-file[data-gir-pending] [data-file-body] {
+	visibility: hidden;
+}
+
+.gir-bar {
+	margin-block: 0.75rem;
+	padding: 0.75rem 1rem;
+	border: 1px solid var(--gl-border-color-default, #bfbfc3);
+	border-radius: 0.5rem;
+	background: var(--gl-background-color-subtle, #fbfafd);
+	color: var(--gl-text-color-default, #3a383f);
+}
+
+.gir-bar-status {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.5rem 0.75rem;
+}
+
+.gir-notice {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.5rem 0.75rem;
+	margin: 0.5rem 0 0;
+}
+
+.gir-file-note,
+.gir-file-failed {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.5rem 0.75rem;
+	padding: 0.375rem 1rem;
+	border-inline: 1px solid var(--gl-border-color-default, #bfbfc3);
+	background: var(--gl-background-color-subtle, #fbfafd);
+	color: var(--gl-text-color-subtle, #626168);
+	font-size: 0.8125rem;
+}
+
+.gir-file-failed {
+	margin-block: 0.75rem;
+	border: 1px solid var(--gl-border-color-default, #bfbfc3);
+	border-radius: 0.5rem;
+	color: var(--gl-text-color-default, #3a383f);
+}
+
+.gir-toast {
+	position: fixed;
+	inset-block-end: 1.5rem;
+	inset-inline-start: 1.5rem;
+	z-index: 9999;
+	max-width: min(30rem, 90vw);
+	padding: 0.75rem 1rem;
+	border-radius: 0.5rem;
+	background: var(--gl-feedback-strong-background-color, #28272d);
+	color: var(--gl-feedback-strong-text-color, #fff);
+}

@@ -1,0 +1,98 @@
+import type { FilePath } from "../domain/types.ts";
+import { button, el, link, plural } from "./elements.ts";
+
+export type BarContent =
+	| Readonly<{ kind: "loading" }>
+	| Readonly<{
+			kind: "failed";
+			message: string;
+			changesUrl: string;
+			onRetry: () => void;
+	  }>
+	| Readonly<{ kind: "unsupported"; changesUrl: string }>
+	| Readonly<{
+			kind: "ready";
+			newCount: number;
+			changedCount: number;
+			hiddenCount: number;
+			showHidden: boolean;
+			noLongerChanged: readonly FilePath[];
+			onToggleHidden: () => void;
+	  }>;
+
+function describe(content: BarContent): (Node | string)[] {
+	switch (content.kind) {
+		case "loading":
+			return ["Looking up what changed since your last review…"];
+		case "failed":
+			return [
+				el("strong", "", "Incremental changes could not be loaded. "),
+				content.message,
+				button("Retry", content.onRetry),
+				link("Open Changes", content.changesUrl),
+			];
+		case "unsupported":
+			return [
+				"This GitLab doesn't have the Changes page that incremental changes build on.",
+				link("Open Changes", content.changesUrl),
+			];
+		case "ready": {
+			const { newCount, changedCount, hiddenCount, noLongerChanged } = content;
+			const parts = [
+				...(changedCount
+					? [`${plural(changedCount, "file")} changed since you viewed it`]
+					: []),
+				...(newCount ? [`${plural(newCount, "file")} not viewed yet`] : []),
+			];
+			const summary = parts.length
+				? parts.join(", ")
+				: "Nothing changed since your last review";
+			return [
+				el("strong", "", `${summary}.`),
+				...(hiddenCount
+					? [
+							content.showHidden
+								? `${plural(hiddenCount, "unchanged file")} shown in full.`
+								: `${plural(hiddenCount, "unchanged file")} hidden.`,
+							button(
+								content.showHidden ? "Hide" : "Show",
+								content.onToggleHidden,
+							),
+						]
+					: []),
+				...(noLongerChanged.length
+					? [
+							`Viewed, but no longer changed by this merge request: ${noLongerChanged.join(", ")}.`,
+						]
+					: []),
+			];
+		}
+	}
+}
+
+export function createBar() {
+	const status = el("div", "gir-bar-status");
+	status.setAttribute("role", "status");
+	const notices = el("div", "gir-bar-notices");
+	const element = el("section", "gir-bar", status, notices);
+	element.setAttribute("aria-label", "Incremental changes");
+	const shown = new Set<string>();
+	return {
+		element,
+		show(content: BarContent) {
+			status.replaceChildren(
+				...describe(content).map((part) =>
+					typeof part === "string" ? el("span", "", part) : part,
+				),
+			);
+		},
+		/** Adds a notice that stays until the page is left. The same text is shown once. */
+		notice(text: string, ...actions: HTMLElement[]) {
+			if (shown.has(text)) return;
+			shown.add(text);
+			const notice = el("p", "gir-notice", text, ...actions);
+			notice.setAttribute("role", "alert");
+			notices.append(notice);
+		},
+	};
+}

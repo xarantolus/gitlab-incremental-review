@@ -1,0 +1,108 @@
+import { browser } from "wxt/browser";
+import { z } from "zod";
+import {
+	CommitSha,
+	DiffId,
+	FilePath,
+	type MergeRequestRef,
+	type Review,
+	type ReviewLog,
+	type ReviewLogs,
+} from "../domain/types.ts";
+
+const StoredReview = z.strictObject({
+	headSha: CommitSha,
+	diffId: DiffId,
+	viewedAt: z.iso.datetime(),
+});
+
+const StoredLog = z.strictObject({
+	v: z.literal(1),
+	reviews: z.tuple([StoredReview], StoredReview),
+});
+
+export class UnreadableRecordError extends Error {
+	override readonly name = "UnreadableRecordError";
+}
+
+const prefixOf = (mr: MergeRequestRef) =>
+	`reviews|${mr.instance}|${mr.user}|${mr.project}|${mr.iid}|`;
+
+export type StoredReviews = Readonly<{
+	logs: ReviewLogs;
+	/** Files whose record exists but can't be read. It is left untouched. */
+	unreadable: readonly FilePath[];
+}>;
+
+export type ReviewStore = ReturnType<typeof createReviewStore>;
+
+export function createReviewStore(mr: MergeRequestRef) {
+	const prefix = prefixOf(mr);
+	const keyOf = (path: FilePath) => prefix + path;
+	let queue: Promise<unknown> = Promise.resolve();
+
+	const readLog = async (path: FilePath): Promise<ReviewLog | undefined> => {
+		const key = keyOf(path);
+		const raw = (await browser.storage.local.get(key))[key];
+		if (raw === undefined) return undefined;
+		const parsed = StoredLog.safeParse(raw);
+		if (!parsed.success)
+			throw new UnreadableRecordError(`Unreadable review record for ${path}`);
+		return parsed.data.reviews;
+	};
+
+	// Writes of one tab run in order, so a quick tick and untick can't overtake each other.
+	const enqueue = (write: () => Promise<void>): Promise<void> => {
+		const result = queue.then(write);
+		queue = result.catch(() => undefined);
+		return result;
+	};
+
+	return {
+		async load(): Promise<StoredReviews> {
+			const logs = new Map<FilePath, ReviewLog>();
+			const unreadable: FilePath[] = [];
+			for (const [key, raw] of Object.entries(
+				await browser.storage.local.get(null),
+			)) {
+				if (!key.startsWith(prefix)) continue;
+				const path = FilePath.safeParse(key.slice(prefix.length));
+				if (!path.success) continue;
+				const parsed = StoredLog.safeParse(raw);
+				if (parsed.success) logs.set(path.data, parsed.data.reviews);
+				else unreadable.push(path.data);
+			}
+			return { logs, unreadable };
+		},
+
+		markViewed(path: FilePath, review: Review): Promise<void> {
+			return enqueue(async () => {
+				const log = await readLog(path);
+				if (log?.at(-1)?.headSha === review.headSha) return;
+				const reviews: ReviewLog = log ? [...log, review] : [review];
+				await browser.storage.local.set({ [keyOf(path)]: { v: 1, reviews } });
+			});
+		},
+
+		/** Forgets the last review, so the one before it counts again. */
+		undoViewed(path: FilePath): Promise<void> {
+			return enqueue(async () => {
+				const [first, ...rest] = (await readLog(path)) ?? [];
+				if (!first) return;
+				if (rest.length === 0) return browser.storage.local.remove(keyOf(path));
+				const reviews: ReviewLog = [first, ...rest.slice(0, -1)];
+				await browser.storage.local.set({ [keyOf(path)]: { v: 1, reviews } });
+			});
+		},
+
+		/** Runs on every change to this merge request's records, from any tab. */
+		subscribe(onChange: () => void): () => void {
+			const listener = (changes: Record<string, unknown>) => {
+				if (Object.keys(changes).some((key) => key.startsWith(prefix)))
+					onChange();
+			};
+			browser.storage.local.onChanged.addListener(listener);
+			return () => browser.storage.local.onChanged.removeListener(listener);
+		},
+	};
+}
