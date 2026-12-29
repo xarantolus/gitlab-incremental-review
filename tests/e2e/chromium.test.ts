@@ -78,7 +78,7 @@ describe("incremental changes", { timeout: 40_000 }, () => {
 		expect(await opacityInTree("a.ts")).toBe(1);
 		expect(await opacityInTree("b.ts")).toBeLessThan(1);
 		await file(page, "c.ts").getByText("c1").waitFor();
-		await page.getByRole("button", { name: "Show" }).click();
+		await page.getByRole("button", { name: "Show", exact: true }).click();
 		await file(page, "b.ts").waitFor();
 	});
 
@@ -292,6 +292,13 @@ describe("incremental changes", { timeout: 40_000 }, () => {
 		await file(page, "a.ts").getByText("only new: a2").waitFor();
 		expect(await page.getByText("Shown because of").count()).toBe(1);
 		expect(await file(page, "c.ts").isVisible()).toBe(false);
+
+		await page
+			.getByRole("link", { name: "See all threads in Overview" })
+			.click();
+		await page.waitForURL(gitlab.changesUrl.replace(/\/diffs$/, ""));
+		await page.goBack();
+		await file(page, "b.ts").getByText("Shown because of").waitFor();
 
 		await tick(page, "b.ts");
 		await summary(page).getByText("1 not viewed yet").waitFor();

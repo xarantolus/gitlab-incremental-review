@@ -51,6 +51,12 @@ diff-file[data-gir-pending] [data-file-body] {
 	font-size: 0.8125rem;
 }
 
+/* GitLab's button for opening the file is stretched over its whole header, including our note. */
+.gir-file-note a {
+	position: relative;
+	z-index: 1;
+}
+
 [data-collapsed] .gir-thread-note {
 	border-block-end: 1px solid var(--gl-border-color-default, #bfbfc3);
 	border-end-start-radius: 0.5rem;

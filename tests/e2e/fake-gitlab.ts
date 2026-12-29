@@ -89,8 +89,8 @@ export async function startFakeGitlab(
 			diff_refs: { base_sha: since, start_sha: since, head_sha: head(to) },
 		};
 		return `<diff-file id="${sha1(path)}" data-code-review-id="${id}" data-file-data="${escapeHtml(JSON.stringify(data))}">
-<article><header data-testid="rd-diff-file-header"><h3>${escapeHtml(path)}</h3>
-<label><input type="checkbox" data-viewed-checkbox disabled>Viewed</label></header>
+<article><div class="sticky"><header data-testid="rd-diff-file-header"><button class="toggle" aria-label="Show file contents"></button><h3>${escapeHtml(path)}</h3>
+<label><input type="checkbox" data-viewed-checkbox disabled>Viewed</label></header></div>
 <div data-file-body><pre>${escapeHtml(since === base ? text : `only new: ${text}`)}</pre></div></article>
 <diff-file-mounted></diff-file-mounted></diff-file>`;
 	};
@@ -124,6 +124,9 @@ export async function startFakeGitlab(
 				`<div data-file-row="${sha1(path)}">${escapeHtml(path)}</div>`,
 		);
 		return `<!doctype html><html><head><title>Shop</title>
+<style>.sticky, label { position: relative } label { z-index: 1 }
+/* GitLab stretches the button that opens a file over everything in its header. */
+.toggle::after { content: ""; position: absolute; inset: 0 }</style>
 <script>window.gon={};gon.relative_url_root="${root}";gon.current_user_id=11;</script></head>
 <body data-project-id="5"><div class="merge-request">
 <div id="js-merge-sticky-header"></div><div class="merge-request-details"><ul class="merge-request-tabs">
@@ -147,7 +150,7 @@ export async function startFakeGitlab(
 	const answerFor = (route: string, url: URL) => {
 		const to = Number(url.searchParams.get("diff_id"));
 		const since = url.searchParams.get("start_sha") ?? undefined;
-		if (route === "/diffs")
+		if (route === "" || route === "/diffs")
 			return answer(
 				"text/html",
 				rewrite(page(url.searchParams.get("commit_id"))),
