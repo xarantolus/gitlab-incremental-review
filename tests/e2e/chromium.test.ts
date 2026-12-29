@@ -132,7 +132,11 @@ describe("incremental changes", { timeout: 40_000 }, () => {
 		await file(incremental, "a.ts")
 			.getByText("Changes since version 1.")
 			.waitFor();
-		await summary(incremental).getByText("1 file not viewed yet").waitFor();
+		await summary(incremental)
+			.getByText(
+				"2 files to review: 1 changed since your last look, 1 not viewed yet.",
+			)
+			.waitFor();
 		expect(await file(incremental, "b.ts").isVisible()).toBe(false);
 
 		const listRequests = () =>

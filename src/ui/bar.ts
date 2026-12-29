@@ -21,6 +21,16 @@ export type BarContent =
 			onToggleHidden: () => void;
 	  }>;
 
+export function summarize(newCount: number, changedCount: number): string {
+	const changed = "changed since your last look";
+	const unseen = "not viewed yet";
+	if (newCount && changedCount)
+		return `${plural(newCount + changedCount, "file")} to review: ${changedCount} ${changed}, ${newCount} ${unseen}.`;
+	if (changedCount) return `${plural(changedCount, "file")} ${changed}.`;
+	if (newCount) return `${plural(newCount, "file")} ${unseen}.`;
+	return "Nothing changed since your last review.";
+}
+
 function describe(content: BarContent): (Node | string)[] {
 	switch (content.kind) {
 		case "loading":
@@ -49,19 +59,8 @@ function describe(content: BarContent): (Node | string)[] {
 			];
 		case "ready": {
 			const { newCount, changedCount, hiddenCount, noLongerChanged } = content;
-			const parts = [
-				...(changedCount
-					? [
-							`${plural(changedCount, "file")} changed since you viewed ${changedCount === 1 ? "it" : "them"}`,
-						]
-					: []),
-				...(newCount ? [`${plural(newCount, "file")} not viewed yet`] : []),
-			];
-			const summary = parts.length
-				? parts.join(", ")
-				: "Nothing changed since your last review";
 			return [
-				el("strong", "", `${summary}.`),
+				el("strong", "", summarize(newCount, changedCount)),
 				...(hiddenCount
 					? [
 							content.showHidden
