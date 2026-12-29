@@ -17,7 +17,8 @@
 		"lint": "biome check .",
 		"format": "biome check --write .",
 		"gate": "npm run lint && npm run compile && npm test && npm run build && npm run build:firefox",
-		"test:e2e": "npm run build && npm run build:firefox && vitest run tests/e2e"
+		"test:e2e": "npm run build && npm run build:firefox && vitest run tests/e2e",
+		"submit:firefox": "npm run zip:firefox && wxt submit --firefox-zip .output/gitlab-incremental-review-firefox.zip --firefox-sources-zip .output/gitlab-incremental-review-sources.zip --firefox-extension-id gitlab-incremental-review@extension --firefox-compatibility firefox"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "^2.6.12",

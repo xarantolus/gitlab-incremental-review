@@ -65,6 +65,8 @@ npm run zip:firefox  # package for Firefox
 
 To release, raise the version with `npm version <version> --no-git-tag-version`, commit and push to `main`. GitHub Actions tests it, creates the tag and publishes the packages.
 
+To submit that version to Mozilla, copy `.env.submit.example` to `.env.submit`, fill in your [API keys](https://addons.mozilla.org/developers/addon/api/key/) and run `npm run submit:firefox`. With `-- --dry-run` it only checks the keys.
+
 ### Trademark
 
 GitLab is a trademark of GitLab Inc. This extension is not affiliated with or endorsed by GitLab Inc.

@@ -25,3 +25,7 @@ web-ext.config.ts
 *.sln
 *.sw?
 CLAUDE.local.md
+
+# Keys for submitting to the add-on stores
+.env*
+!.env.submit.example
