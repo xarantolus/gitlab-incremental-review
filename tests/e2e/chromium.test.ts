@@ -322,6 +322,43 @@ describe("incremental changes", { timeout: 40_000 }, () => {
 		expect(await page.getByRole("alert").count()).toBe(0);
 	});
 
+	it("leaves out files that only the target branch changed", async () => {
+		gitlab.push({ "a.ts": "a1", "b.ts": "b1", "c.ts": "c1" });
+		const first = await openIncremental();
+		await summary(first).getByText("3 files not viewed yet").waitFor();
+		for (const name of ["a.ts", "b.ts", "c.ts"]) await tick(first, name);
+		await summary(first).getByText("Nothing changed").waitFor();
+		gitlab.rebase(
+			{ "a.ts": "a1 + target", "b.ts": "b2 + target", "c.ts": "c1" },
+			["a.ts"],
+		);
+
+		const page = await openIncremental();
+		await summary(page)
+			.getByText("1 file changed since your last look.")
+			.waitFor();
+		await summary(page)
+			.getByText(
+				"2 unchanged files hidden (1 changed only in the target branch).",
+			)
+			.waitFor();
+		await file(page, "b.ts")
+			.getByText("some lines may come from there")
+			.waitFor();
+		expect(await file(page, "a.ts").isVisible()).toBe(false);
+
+		const route = "/gitlab/api/v4/projects/5/merge_requests/7/versions/2";
+		gitlab.failNext(route, { status: 500 });
+		await page.reload();
+		await summary(page)
+			.getByText("2 files changed since your last look.")
+			.waitFor();
+		await file(page, "a.ts")
+			.getByText("some lines may come from there")
+			.waitFor();
+		expect(await page.getByRole("alert").count()).toBe(0);
+	});
+
 	it("offers a retry for a single file", async () => {
 		await reviewedOnce();
 		gitlab.failNext("/diff_file", { status: 502 });

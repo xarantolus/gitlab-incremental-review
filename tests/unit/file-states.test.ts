@@ -5,6 +5,7 @@ import {
 	versionsTickedInGitlab,
 	versionsToCompare,
 } from "../../src/domain/file-states.ts";
+import type { FilePatch } from "../../src/domain/patches.ts";
 import type {
 	ChangedFile,
 	FilePath,
@@ -19,6 +20,7 @@ const decide = (given: {
 	logs?: Record<string, ReviewLog>;
 	changes?: Record<number, ChangedFile[]>;
 	versions?: Version[];
+	patches?: Parameters<typeof reviewState>[0]["patches"];
 }) => {
 	const versions = given.versions ?? [version(3), version(2), version(1)];
 	const [latest] = versions;
@@ -33,7 +35,14 @@ const decide = (given: {
 		]),
 	);
 	return {
-		state: reviewState({ files: given.files, logs, changes, versions, latest }),
+		state: reviewState({
+			files: given.files,
+			logs,
+			changes,
+			versions,
+			latest,
+			patches: given.patches ?? new Map(),
+		}),
 		compared: versionsToCompare(logs, versions, latest).map((v) => v.number),
 	};
 };
@@ -109,6 +118,48 @@ describe("what the reviewer sees for a file", () => {
 	it("shows a file in full when the viewed version is gone", () => {
 		const { state } = decide({ files: [file("a")], logs: { a: [review(9)] } });
 		expect(state.files[0]?.kind).toBe("viewed-version-gone");
+	});
+
+	describe("after the target branch moved", () => {
+		const patch = (text: string): FilePatch => ({
+			oldPath: path("a"),
+			newPath: path("a"),
+			oldMode: "100644",
+			newMode: "100644",
+			diff: `@@ -1 +1 @@\n-old\n+${text}\n`,
+		});
+		const stateWith = (before: string, now: string, versions?: Version[]) =>
+			decide({
+				files: [file("a")],
+				logs: { a: [review(1)] },
+				changes: { 1: [file("a")] },
+				versions: versions ?? [version(3, 5), version(1, 0)],
+				patches: new Map([
+					[version(3).id, new Map([[path("a"), patch(now)]])],
+					[version(1).id, new Map([[path("a"), patch(before)]])],
+				]),
+			}).state.files[0];
+
+		it("hides a file the author left alone", () => {
+			expect(stateWith("mine", "mine")).toMatchObject({
+				kind: "unchanged",
+				onlyByTarget: true,
+			});
+		});
+
+		it("shows a file the author changed as well", () => {
+			expect(stateWith("mine", "mine, fixed")?.kind).toBe("changed");
+		});
+
+		it("looks at the version that was viewed, not another with the same head", () => {
+			const sameHead = { ...version(2, 5), headSha: sha(1) };
+			const state = stateWith("mine", "mine", [
+				version(3, 5),
+				sameHead,
+				version(1, 0),
+			]);
+			expect(state).toMatchObject({ kind: "unchanged", onlyByTarget: true });
+		});
 	});
 
 	it("says when the target branch moved in between", () => {

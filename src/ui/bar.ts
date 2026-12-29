@@ -18,6 +18,8 @@ export type BarContent =
 			/** Unchanged files that are shown because of open threads. */
 			threadCount: number;
 			hiddenCount: number;
+			/** How many of the hidden files did change, but only through the target branch. */
+			hiddenByTargetCount: number;
 			showHidden: boolean;
 			noLongerChanged: readonly FilePath[];
 			onToggleHidden: () => void;
@@ -65,8 +67,12 @@ function describe(content: BarContent): (Node | string)[] {
 				changedCount,
 				threadCount,
 				hiddenCount,
+				hiddenByTargetCount,
 				noLongerChanged,
 			} = content;
+			const byTarget = hiddenByTargetCount
+				? ` (${hiddenByTargetCount} changed only in the target branch)`
+				: "";
 			return [
 				el("strong", "", summarize(newCount, changedCount)),
 				...(threadCount
@@ -78,7 +84,7 @@ function describe(content: BarContent): (Node | string)[] {
 					? [
 							content.showHidden
 								? `${plural(hiddenCount, "unchanged file")} shown in full.`
-								: `${plural(hiddenCount, "unchanged file")} hidden.`,
+								: `${plural(hiddenCount, "unchanged file")} hidden${byTarget}.`,
 							button(
 								content.showHidden ? "Hide" : "Show",
 								content.onToggleHidden,

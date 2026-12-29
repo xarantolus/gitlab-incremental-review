@@ -6,8 +6,9 @@ import {
 	versionsTickedInGitlab,
 	versionsToCompare,
 } from "./domain/file-states.ts";
+import type { Patches } from "./domain/patches.ts";
 import { countOpenThreads } from "./domain/threads.ts";
-import type { ChangedFile, FileHash, Version } from "./domain/types.ts";
+import type { ChangedFile, DiffId, FileHash, Version } from "./domain/types.ts";
 import {
 	addNote,
 	diffElement,
@@ -24,6 +25,7 @@ import {
 	fetchDiffFile,
 	fetchHead,
 	fetchOpenThreads,
+	fetchPatches,
 } from "./gitlab/requests.ts";
 import type { ReviewStore } from "./storage/reviews.ts";
 import { createBar } from "./ui/bar.ts";
@@ -34,8 +36,8 @@ const FULL = "full";
 /** By then GitLab has put at least one file on the page, unless it no longer works as expected. */
 const FIRST_FILE_DEADLINE_MS = 15_000;
 
-/** The review opens without knowing about threads rather than waiting longer. */
-const THREADS_DEADLINE_MS = 10_000;
+/** The review opens without details that would only refine it rather than waiting longer. */
+const DETAILS_DEADLINE_MS = 10_000;
 
 /** Which diff of a file should be on screen. */
 const wantedDiff = (state: FileState) =>
@@ -64,6 +66,7 @@ export function startIncrementalView(options: {
 	const kept = new Set<string>();
 	const failed = new Map<FileHash, HTMLElement>();
 	const changesSince = new Map<Version["headSha"], readonly ChangedFile[]>();
+	const patches = new Map<DiffId, Patches>();
 	let files: readonly ChangedFile[] | undefined;
 	let state: ReviewState | undefined;
 	let openThreads: ReadonlyMap<FileHash, number> = new Map();
@@ -205,6 +208,9 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 			changedCount: count("changed") ?? 0,
 			threadCount: state.files.filter(needsAnswer).length,
 			hiddenCount: state.files.filter(isHidden).length,
+			hiddenByTargetCount: state.files.filter(
+				(s) => isHidden(s) && s.kind === "unchanged" && s.onlyByTarget,
+			).length,
 			showHidden,
 			noLongerChanged: state.noLongerChanged,
 			onToggleHidden: () => {
@@ -307,7 +313,7 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 	};
 
 	const loadOpenThreads = async () => {
-		const deadline = AbortSignal.timeout(THREADS_DEADLINE_MS);
+		const deadline = AbortSignal.timeout(DETAILS_DEADLINE_MS);
 		try {
 			return await fetchOpenThreads(
 				page.ref,
@@ -320,6 +326,34 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 			);
 			return [];
 		}
+	};
+
+	/**
+	 * Gets what is needed to tell the author's changes from the target branch's. Without it, files are
+	 * shown that wouldn't have to be, each with a note, so a failure isn't worth a message.
+	 */
+	const loadPatches = async (current: ReviewState): Promise<boolean> => {
+		const rebased = current.files.flatMap((s) =>
+			s.kind === "changed" && s.rebased ? [s.since.id] : [],
+		);
+		if (rebased.length === 0) return false;
+		const missing = [...new Set([latest.id, ...rebased])].filter(
+			(id) => !patches.has(id),
+		);
+		const deadline = AbortSignal.any([
+			signal,
+			AbortSignal.timeout(DETAILS_DEADLINE_MS),
+		]);
+		await Promise.all(
+			missing.map(async (id) => {
+				const found = await fetchPatches(page.ref, id, deadline).catch(
+					(): Patches => new Map(),
+				);
+				patches.set(id, found);
+			}),
+		);
+		signal.throwIfAborted();
+		return missing.length > 0;
 	};
 
 	const compute = async () => {
@@ -344,14 +378,18 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 						);
 					}),
 			);
-			const result = reviewState({
-				files: files ?? [],
-				logs,
-				changes: changesSince,
-				versions: app.versions,
-				latest,
-			});
-			return { result, unreadable };
+			const evaluate = () =>
+				reviewState({
+					files: files ?? [],
+					logs,
+					changes: changesSince,
+					versions: app.versions,
+					latest,
+					patches,
+				});
+			const result = evaluate();
+			const learned = await loadPatches(result);
+			return { result: learned ? evaluate() : result, unreadable };
 		};
 
 		if (!state) await importGitlabTicks(files);

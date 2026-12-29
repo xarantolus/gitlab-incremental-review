@@ -69,6 +69,15 @@ export async function startFakeGitlab(
 	const mrPath = `${root}/group/shop/-/merge_requests/7`;
 	const head = (number: number) => sha1(`version ${number}`);
 	const base = sha1("target");
+	/** Versions from which on the target branch was newer, with the files only it changed then. */
+	const targetMoves = new Map<number, readonly string[]>();
+	const baseAt = (number: number) =>
+		sha1(`target ${[...targetMoves.keys()].filter((n) => n <= number).length}`);
+	/** The merge request's own text for a file: what it had before only the target changed it. */
+	const ownText = (path: string, number: number): string | undefined =>
+		targetMoves.get(number)?.includes(path)
+			? ownText(path, number - 1)
+			: versions[number - 1]?.[path];
 
 	const changed = (to: number, since?: string) => {
 		const now = versions[to - 1] ?? {};
@@ -108,7 +117,7 @@ export async function startFakeGitlab(
 					.map((_, i) => ({
 						id: i + 1,
 						head_sha: head(i + 1),
-						base_sha: base,
+						base_sha: baseAt(i + 1),
 						is_merge_head: false,
 					}))
 					.reverse(),
@@ -198,6 +207,24 @@ export async function startFakeGitlab(
 			if (match)
 				return answer("text/html", diffFile(match[0], match[1], to, since));
 		}
+		const version =
+			/\/api\/v4\/projects\/5\/merge_requests\/7\/versions\/(\d+)$/.exec(
+				url.pathname,
+			)?.[1];
+		if (version) {
+			const diffs = Object.keys(versions[Number(version) - 1] ?? {}).map(
+				(path) => ({
+					old_path: path,
+					new_path: path,
+					a_mode: "100644",
+					b_mode: "100644",
+					collapsed: false,
+					too_large: false,
+					diff: `@@ -${version} +${version} @@\n-old\n+${ownText(path, Number(version))}\n`,
+				}),
+			);
+			return answer("application/json", JSON.stringify({ diffs }));
+		}
 		if (url.pathname === `${root}/api/v4/projects/5/merge_requests/7`) {
 			return answer(
 				"application/json",
@@ -232,6 +259,9 @@ export async function startFakeGitlab(
 		comment: (path: string, { resolved = false } = {}) =>
 			void threads.push({ path, resolved }),
 		push: (files: Files) => void versions.push(files),
+		/** Pushes a version rebased onto a newer target, which alone changed the files named. */
+		rebase: (files: Files, onlyByTarget: readonly string[]) =>
+			void targetMoves.set(versions.push(files), onlyByTarget),
 		failNext: (route: string, ...answers: Failure[]) =>
 			void failures.set(route, answers),
 		close: () =>

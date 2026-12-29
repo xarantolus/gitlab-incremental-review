@@ -1,6 +1,8 @@
+import { isSamePatch, type Patches } from "./patches.ts";
 import type {
 	ChangedFile,
 	CommitSha,
+	DiffId,
 	FilePath,
 	ReviewLog,
 	ReviewLogs,
@@ -10,7 +12,11 @@ import type {
 export type FileState = Readonly<{ file: ChangedFile }> &
 	(
 		| Readonly<{ kind: "new" }>
-		| Readonly<{ kind: "unchanged" }>
+		| Readonly<{
+				kind: "unchanged";
+				/** The file did change, but only through its target branch. */
+				onlyByTarget: boolean;
+		  }>
 		| Readonly<{
 				kind: "changed";
 				since: Version;
@@ -52,8 +58,10 @@ export function reviewState(input: {
 	changes: ChangesSince;
 	versions: readonly Version[];
 	latest: Version;
+	/** Needed only for versions with another base than the latest; may be incomplete. */
+	patches: ReadonlyMap<DiffId, Patches>;
 }): ReviewState {
-	const { files, logs, changes, versions, latest } = input;
+	const { files, logs, changes, versions, latest, patches } = input;
 	const renamedTo = (path: FilePath, log: ReviewLog, newPath?: FilePath) =>
 		changes
 			.get(lastReview(log).headSha)
@@ -71,19 +79,28 @@ export function reviewState(input: {
 	const states = files.map((file): FileState => {
 		const log = findLog(file);
 		if (!log) return { kind: "new", file };
-		const { headSha } = lastReview(log);
-		if (headSha === latest.headSha) return { kind: "unchanged", file };
-		const since = versions.find((v) => v.headSha === headSha);
+		const unchanged = { kind: "unchanged", file, onlyByTarget: false } as const;
+		const { headSha, diffId } = lastReview(log);
+		if (headSha === latest.headSha) return unchanged;
+		// Moving the target branch can give the same head another version with another base.
+		const since =
+			versions.find((v) => v.id === diffId) ??
+			versions.find((v) => v.headSha === headSha);
 		const changed = changes.get(headSha);
 		if (!since || !changed) return { kind: "viewed-version-gone", file };
 		const change = changed.find((c) => c.newPath === file.newPath);
-		if (!change) return { kind: "unchanged", file };
+		if (!change) return unchanged;
+		const rebased = since.baseSha !== latest.baseSha;
+		const patchAt = (version: Version) =>
+			patches.get(version.id)?.get(file.newPath);
+		if (rebased && isSamePatch(patchAt(since), patchAt(latest)))
+			return { ...unchanged, onlyByTarget: true };
 		return {
 			kind: "changed",
 			file,
 			since,
 			change,
-			rebased: since.baseSha !== latest.baseSha,
+			rebased,
 		};
 	});
 

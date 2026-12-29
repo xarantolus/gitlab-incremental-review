@@ -1,5 +1,6 @@
 import pLimit from "p-limit";
 import { z } from "zod/mini";
+import type { FilePatch, Patches } from "../domain/patches.ts";
 import type { OpenThread } from "../domain/threads.ts";
 import {
 	type ChangedFile,
@@ -211,6 +212,43 @@ export async function fetchOpenThreads(
 		next = page.next;
 	}
 	return threads;
+}
+
+const VersionDiffs = z.object({ diffs: z.array(z.unknown()) });
+const VersionDiff = z.object({
+	old_path: FilePath,
+	new_path: FilePath,
+	a_mode: z.string(),
+	b_mode: z.string(),
+	diff: z.string(),
+	collapsed: z._default(z.nullable(z.boolean()), false),
+	too_large: z._default(z.nullable(z.boolean()), false),
+});
+
+/** The merge request's own changes at one version. Files GitLab describes unclearly are left out. */
+export async function fetchPatches(
+	mr: MergeRequestRef,
+	version: DiffId,
+	signal: AbortSignal,
+): Promise<Patches> {
+	const body = VersionDiffs.safeParse(
+		await getJson(apiUrl(mr, `/versions/${version}`), signal),
+	);
+	if (!body.success)
+		throw new RequestError("GitLab sent a version this extension can't read.");
+	const patches = new Map<FilePath, FilePatch>();
+	for (const raw of body.data.diffs) {
+		const { data } = VersionDiff.safeParse(raw);
+		if (!data) continue;
+		patches.set(data.new_path, {
+			oldPath: data.old_path,
+			newPath: data.new_path,
+			oldMode: data.a_mode,
+			newMode: data.b_mode,
+			diff: data.collapsed || data.too_large ? undefined : data.diff,
+		});
+	}
+	return patches;
 }
 
 const MergeRequest = z.object({ diff_refs: z.object({ head_sha: CommitSha }) });
