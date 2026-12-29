@@ -73,29 +73,25 @@ export function observeViewed(
 	onChange: (change: ViewedChange) => void,
 ): MutationObserver {
 	const observer = new MutationObserver((records) => {
-		const starting = new Set<Element | null>();
-		const toggled = new Set<HTMLElement>();
+		const starting = new Set<HTMLElement>();
+		const toggled = new Map<HTMLElement, boolean>();
 		for (const { attributeName, target } of records) {
 			if (!(target instanceof HTMLElement)) continue;
-			if (
-				attributeName === "disabled" &&
-				target.matches("[data-viewed-checkbox]")
-			) {
-				starting.add(target.closest("diff-file"));
-			} else if (
-				attributeName === "data-viewed" &&
-				target.localName === "diff-file"
-			) {
-				toggled.add(target);
+			const element = target.closest<HTMLElement>("diff-file");
+			if (!element) continue;
+			if (attributeName === "data-viewed") {
+				toggled.set(element, target.hasAttribute("data-viewed"));
+			} else if (target.matches("[data-viewed-checkbox]")) {
+				starting.add(element);
 			}
 		}
-		for (const element of toggled) {
+		for (const [element, viewed] of toggled) {
 			const data = starting.has(element) ? undefined : fileData(element);
 			if (!data) continue;
 			onChange({
 				path: data.new_path,
 				headSha: data.diff_refs.head_sha,
-				viewed: element.hasAttribute("data-viewed"),
+				viewed,
 			});
 		}
 	});

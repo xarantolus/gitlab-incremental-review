@@ -40,7 +40,9 @@ function describe(content: BarContent): (Node | string)[] {
 			const { newCount, changedCount, hiddenCount, noLongerChanged } = content;
 			const parts = [
 				...(changedCount
-					? [`${plural(changedCount, "file")} changed since you viewed it`]
+					? [
+							`${plural(changedCount, "file")} changed since you viewed ${changedCount === 1 ? "it" : "them"}`,
+						]
 					: []),
 				...(newCount ? [`${plural(newCount, "file")} not viewed yet`] : []),
 			];
