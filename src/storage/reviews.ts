@@ -86,17 +86,22 @@ export function createReviewStore(mr: MergeRequestRef) {
 		markViewed(path: FilePath, review: Review): Promise<void> {
 			return enqueue(async () => {
 				const log = await readLog(path);
-				if (log?.at(-1)?.headSha === review.headSha) return;
+				const last = log?.at(-1);
+				// A tick on an older version's page must not bring back what was viewed since.
+				if (last && last.diffId >= review.diffId) return;
 				const reviews: ReviewLog = log ? [...log, review] : [review];
 				await browser.storage.local.set({ [keyOf(path)]: { v: 1, reviews } });
 			});
 		},
 
-		/** Forgets the last review, so the one before it counts again. */
-		undoViewed(path: FilePath): Promise<void> {
+		/**
+		 * Forgets the last review, so the one before it counts again. Unticking on the page of an older
+		 * version than that leaves it alone.
+		 */
+		undoViewed(path: FilePath, displayed: DiffId): Promise<void> {
 			return enqueue(async () => {
 				const [first, ...rest] = (await readLog(path)) ?? [];
-				if (!first) return;
+				if (!first || (rest.at(-1) ?? first).diffId > displayed) return;
 				if (rest.length === 0) return browser.storage.local.remove(keyOf(path));
 				const reviews: ReviewLog = [first, ...rest.slice(0, -1)];
 				await browser.storage.local.set({ [keyOf(path)]: { v: 1, reviews } });

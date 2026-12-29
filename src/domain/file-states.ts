@@ -119,3 +119,22 @@ export function versionsTickedInGitlab(input: {
 	}
 	return ticked;
 }
+
+/**
+ * Changed files whose present content is ticked in GitLab, although we never recorded that: the tick
+ * was made on a single commit's page, or while the extension was off. If a version we did record had
+ * the same content, the tick may be from back then, and the file still needs a look.
+ */
+export function ticksWeMissed(input: {
+	state: ReviewState;
+	viewedIds: ReadonlySet<string>;
+	/** Ids of the contents at the versions recorded for a file; undefined if one isn't known. */
+	recordedIds: (file: FileState) => ReadonlySet<string> | undefined;
+}): readonly FilePath[] {
+	return input.state.files.flatMap((s) => {
+		const id = s.file.codeReviewId;
+		if (s.kind !== "changed" || !input.viewedIds.has(id)) return [];
+		const recorded = input.recordedIds(s);
+		return recorded && !recorded.has(id) ? [s.file.newPath] : [];
+	});
+}

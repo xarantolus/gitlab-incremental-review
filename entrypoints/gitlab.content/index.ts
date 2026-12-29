@@ -5,7 +5,11 @@ import {
 	observeViewed,
 	onViewedClick,
 } from "../../src/gitlab/diff-list.ts";
-import { displayedVersion, readDiffsApp } from "../../src/gitlab/diffs-app.ts";
+import {
+	displayedVersion,
+	isPartialView,
+	readDiffsApp,
+} from "../../src/gitlab/diffs-app.ts";
 import {
 	changesUrl,
 	incrementalUrl,
@@ -102,12 +106,20 @@ export default defineContentScript({
 			ctx.signal,
 		);
 		onViewedClick(tickCheck.clicked, ctx.signal);
+		let explainedPartial = false;
 		const viewed = observeViewed(
 			document.body,
 			async ({ element, path, headSha, viewed }) => {
 				const app = readDiffsApp(document);
 				if (!app) return;
 				const version = displayedVersion(app, headSha, currentUrl());
+				const partial = isPartialView(currentUrl());
+				// A commit within a push is no version. GitLab keeps the tick, and the incremental tab
+				// accepts it if the file didn't change after that commit.
+				if (!version && partial) {
+					tickCheck.settle(element);
+					return;
+				}
 				try {
 					if (!version)
 						throw new Error(
@@ -116,7 +128,13 @@ export default defineContentScript({
 					view?.keepInPlace(path);
 					await (viewed
 						? store.markViewed(path, reviewOf(version))
-						: store.undoViewed(path));
+						: store.undoViewed(path, version.id));
+					if (viewed && partial && !explainedPartial) {
+						explainedPartial = true;
+						showToast(
+							`Files you tick here count as viewed up to version ${version.number}, including earlier changes this page doesn't show.`,
+						);
+					}
 				} catch (error) {
 					const reason = error instanceof Error ? error.message : String(error);
 					showToast(

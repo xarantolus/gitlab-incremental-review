@@ -95,7 +95,8 @@ export async function startFakeGitlab(
 <diff-file-mounted></diff-file-mounted></diff-file>`;
 	};
 
-	const page = () => {
+	/** `commit` stands for a commit in the middle of the last push. */
+	const page = (commit: string | null) => {
 		const latest = versions.length;
 		const appData = {
 			diff_files_endpoint: `${mrPath}/diff_files_metadata?diff_id=${latest}`,
@@ -113,9 +114,11 @@ export async function startFakeGitlab(
 					.reverse(),
 			},
 		};
-		const list = changed(latest).map(([path, text]) =>
-			diffFile(path, text, latest),
-		);
+		const list = changed(latest)
+			.map(([path, text]) => diffFile(path, text, latest))
+			.map((html) =>
+				commit ? html.replaceAll(head(latest), sha1(commit)) : html,
+			);
 		const rows = changed(latest).map(
 			([path]) =>
 				`<div data-file-row="${sha1(path)}">${escapeHtml(path)}</div>`,
@@ -144,7 +147,11 @@ export async function startFakeGitlab(
 	const answerFor = (route: string, url: URL) => {
 		const to = Number(url.searchParams.get("diff_id"));
 		const since = url.searchParams.get("start_sha") ?? undefined;
-		if (route === "/diffs") return answer("text/html", rewrite(page()));
+		if (route === "/diffs")
+			return answer(
+				"text/html",
+				rewrite(page(url.searchParams.get("commit_id"))),
+			);
 		if (route === "/diff_files_metadata") {
 			const diff_files = changed(to, since).map(([path, text]) => ({
 				old_path: path,

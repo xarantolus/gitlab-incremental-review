@@ -172,6 +172,71 @@ describe("incremental changes", { timeout: 40_000 }, () => {
 		expect(listRequests() - before).toBe(2);
 	});
 
+	const reload = async (page: Page) => {
+		await page.goto(`${gitlab.changesUrl}?incremental_review=1`);
+		await summary(page)
+			.getByText(/review|last look|not viewed/)
+			.waitFor();
+	};
+	const viewedInChanges = (page: Page, name: string) =>
+		file(page, name).getByLabel("Viewed").isChecked();
+
+	it("agrees with GitLab's Changes tab in both directions", async () => {
+		gitlab.push({ "a.ts": "a1", "b.ts": "b1", "c.ts": "c1" });
+		const page = await context.newPage();
+		await page.goto(gitlab.changesUrl);
+		await tick(page, "a.ts");
+		await tick(page, "b.ts");
+		await reload(page);
+		await summary(page).getByText("1 file not viewed yet.").waitFor();
+		await tick(page, "c.ts");
+		await summary(page).getByText("Nothing changed").waitFor();
+
+		await page.goto(gitlab.changesUrl);
+		await file(page, "c.ts").waitFor();
+		for (const name of ["a.ts", "b.ts", "c.ts"])
+			expect(await viewedInChanges(page, name)).toBe(true);
+
+		gitlab.push({ "a.ts": "a2", "b.ts": "b2", "c.ts": "c1" });
+		await page.goto(gitlab.changesUrl);
+		await tick(page, "a.ts");
+		await reload(page);
+		await summary(page)
+			.getByText("1 file changed since your last look.")
+			.waitFor();
+		await file(page, "b.ts").getByText("only new: b2").waitFor();
+		expect(await file(page, "a.ts").isVisible()).toBe(false);
+
+		await page.goto(gitlab.changesUrl);
+		await tick(page, "a.ts");
+		await reload(page);
+		await file(page, "a.ts").getByText("only new: a2").waitFor();
+	});
+
+	it("doesn't ask again about files ticked commit by commit", async () => {
+		await reviewedOnce();
+		const page = await context.newPage();
+		await page.goto(`${gitlab.changesUrl}?commit_id=middle`);
+		await tick(page, "a.ts");
+		await tick(page, "c.ts");
+		await reload(page);
+		await summary(page).getByText("Nothing changed").waitFor();
+		expect(await page.getByRole("alert").count()).toBe(0);
+	});
+
+	it("explains once what a tick on a comparison covers", async () => {
+		await reviewedOnce();
+		const page = await context.newPage();
+		await page.goto(`${gitlab.changesUrl}?start_sha=older`);
+		await tick(page, "a.ts");
+		await page
+			.getByRole("alert")
+			.getByText("count as viewed up to version 2")
+			.waitFor();
+		await reload(page);
+		await summary(page).getByText("1 file not viewed yet.").waitFor();
+	});
+
 	it("asks again about a file that returned to content ticked long ago", async () => {
 		await reviewedOnce();
 		let page = await openIncremental();

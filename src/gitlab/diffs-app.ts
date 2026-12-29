@@ -67,6 +67,10 @@ export function displayedVersion(
 	return isDefaultView ? app.versions[0] : undefined;
 }
 
+/** Whether this page shows a single commit or a comparison of versions, not all of the changes. */
+export const isPartialView = (url: URL) =>
+	["commit_id", "start_sha"].some((p) => url.searchParams.has(p));
+
 const StoredIds = z.array(z.string());
 
 /** Ids of the file contents ticked as Viewed in GitLab itself. */

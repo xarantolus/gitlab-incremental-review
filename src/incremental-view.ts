@@ -2,6 +2,7 @@ import {
 	type FileState,
 	type ReviewState,
 	reviewState,
+	ticksWeMissed,
 	versionsTickedInGitlab,
 	versionsToCompare,
 } from "./domain/file-states.ts";
@@ -247,6 +248,53 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 		if (complete) await store.setImported();
 	};
 
+	/** Accepts ticks on the present content of files that we didn't see being made. */
+	const importMissedTicks = async (current: ReviewState): Promise<boolean> => {
+		const viewedIds = gitlabViewedIds(app, localStorage);
+		const inQuestion = current.files.filter(
+			(s) => s.kind === "changed" && viewedIds.has(s.file.codeReviewId),
+		);
+		if (inQuestion.length === 0) return false;
+		const { logs } = await store.load();
+		const recordedShas = (s: FileState) => {
+			const oldPath = s.kind === "changed" ? s.change.oldPath : s.file.newPath;
+			const log = logs.get(s.file.newPath) ?? logs.get(oldPath) ?? [];
+			return log.map((review) => review.headSha);
+		};
+		const needed = new Set(inQuestion.flatMap(recordedShas));
+		const idsAt = new Map<Version["headSha"], readonly string[]>();
+		try {
+			await Promise.all(
+				app.versions
+					.filter((v) => needed.has(v.headSha))
+					.map(async (v) => {
+						const then = await fetchChangedFiles(app, { to: v.id }, signal);
+						idsAt.set(
+							v.headSha,
+							then.map((f) => f.codeReviewId),
+						);
+					}),
+			);
+		} catch (error) {
+			signal.throwIfAborted();
+			bar.notice(
+				`Some files you ticked in GitLab may be shown again. Reload to try again. ${messageOf(error)}`,
+			);
+			return false;
+		}
+		const missed = ticksWeMissed({
+			state: current,
+			viewedIds,
+			recordedIds: (s) => {
+				const shas = recordedShas(s);
+				if (!shas.every((sha) => idsAt.has(sha))) return undefined;
+				return new Set(shas.flatMap((sha) => idsAt.get(sha) ?? []));
+			},
+		});
+		for (const path of missed) await store.markViewed(path, reviewOf(latest));
+		return missed.length > 0;
+	};
+
 	const checkPage = (final: boolean) => {
 		const container = list();
 		if (!state?.files.length || !container) return;
@@ -307,7 +355,9 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 		};
 
 		if (!state) await importGitlabTicks(files);
-		const { result, unreadable } = await decide();
+		let { result, unreadable } = await decide();
+		if (!state && (await importMissedTicks(result)))
+			({ result, unreadable } = await decide());
 		state = result;
 		if (unreadable.length) {
 			bar.notice(

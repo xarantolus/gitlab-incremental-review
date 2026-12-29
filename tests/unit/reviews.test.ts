@@ -43,17 +43,25 @@ describe.each([
 		const store = createReviewStore(mr());
 		await store.markViewed(a, review(1));
 		await store.markViewed(a, review(2));
-		await store.undoViewed(a);
+		await store.undoViewed(a, review(2).diffId);
 		expect((await store.load()).logs.get(a)?.map((r) => r.diffId)).toEqual([1]);
-		await store.undoViewed(a);
+		await store.undoViewed(a, review(2).diffId);
 		expect((await store.load()).logs.size).toBe(0);
+	});
+
+	it("isn't moved back from the page of an older version", async () => {
+		const store = createReviewStore(mr());
+		await store.markViewed(a, review(3));
+		await store.markViewed(a, review(1));
+		await store.undoViewed(a, review(1).diffId);
+		expect((await store.load()).logs.get(a)?.map((r) => r.diffId)).toEqual([3]);
 	});
 
 	it("ends up as last clicked after quick ticking and unticking", async () => {
 		const store = createReviewStore(mr());
 		await Promise.all([
 			store.markViewed(a, review(1)),
-			store.undoViewed(a),
+			store.undoViewed(a, review(1).diffId),
 			store.markViewed(a, review(2)),
 		]);
 		expect((await store.load()).logs.get(a)?.map((r) => r.diffId)).toEqual([2]);
@@ -75,7 +83,9 @@ describe.each([
 		const store = createReviewStore(mr());
 		expect((await store.load()).unreadable).toEqual([a]);
 		await expect(store.markViewed(a, review(1))).rejects.toThrow("Unreadable");
-		await expect(store.undoViewed(a)).rejects.toThrow("Unreadable");
+		await expect(store.undoViewed(a, review(1).diffId)).rejects.toThrow(
+			"Unreadable",
+		);
 		expect((await fakeBrowser.storage.local.get(recordKey))[recordKey]).toEqual(
 			broken,
 		);
