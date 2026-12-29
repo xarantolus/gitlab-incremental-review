@@ -2,6 +2,11 @@ import { defineConfig } from "wxt";
 
 export default defineConfig({
 	imports: false,
+	// Without the version, so the README can link to the latest release's files.
+	zip: {
+		artifactTemplate: "{{name}}-{{browser}}.zip",
+		sourcesTemplate: "{{name}}-sources.zip",
+	},
 	manifest: {
 		name: "GitLab Incremental Review",
 		permissions: [

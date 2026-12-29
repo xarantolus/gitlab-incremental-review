@@ -1,62 +1,70 @@
 # GitLab Incremental Review
 
-A browser extension for people who review the same merge request many times.
-It adds an **Incremental changes** tab that shows, for each file, only what
-changed since you last ticked it as _Viewed_. Files without changes since then
-are hidden, and dimmed in the file tree.
+GitLab Incremental Review is an unofficial browser extension for Chromium-based browsers and Firefox that adds an "Incremental changes" tab to [GitLab](https://gitlab.com) merge requests. For each file, it shows only what changed since you last marked it as viewed, so a tenth review round doesn't mean reading everything a tenth time.
 
-The diffs, comments, review drafts and threads are GitLab's own, so everything
-you write there is an ordinary GitLab comment.
+### Features
 
-## Install
+- Only the changes since your last look, per file, even if you viewed each file at a different version
+- Files without new changes are hidden, and dimmed in the file tree
+- Comments, review drafts, suggestions and threads are GitLab's own and end up on the right lines
+- Works on gitlab.com and self-hosted instances, with separate progress for each
+- Files you had ticked as viewed before installing the extension are taken over
+- Several tabs on the same merge request stay in sync
+
+### Screenshots
+
+|              GitLab's Changes tab               |                       Incremental changes                       |
+| :---------------------------------------------: | :-------------------------------------------------------------: |
+| ![Changes tab](.github/screenshots/changes.png) | ![Incremental changes tab](.github/screenshots/incremental.png) |
+
+### Warning about LLM-generated code
+
+This extension is significantly vibe-coded / created using LLMs. Most of its code has not been thoroughly reviewed by a human. It might open your garage door.
+
+### Installation & updates
+
+The extension isn't in any browser store, so it doesn't update itself. You can watch this repository to get notified for releases.
+
+- **Chrome, Chromium, Brave, Edge:** [download `gitlab-incremental-review-chrome.zip`](../../releases/latest/download/gitlab-incremental-review-chrome.zip) and unpack it to a folder you keep. Open `chrome://extensions`, turn on "Developer mode", choose "Load unpacked" and pick that folder. To update, replace the folder's contents and press the reload button on the extension's card. Don't remove the extension, as that deletes your review progress.
+- **Firefox:** [download `gitlab-incremental-review-firefox.zip`](../../releases/latest/download/gitlab-incremental-review-firefox.zip), open `about:debugging#/runtime/this-firefox`, choose "Load Temporary Add-on" and pick the file. The package is unsigned, so Firefox removes it when it closes.
+
+### Self-hosted GitLab
+
+gitlab.com works right away. For any other instance, open it, right-click the extension's icon and choose "Use GitLab Incremental Review on this domain". The browser then asks for access to that host only.
+
+The instance needs GitLab's new Changes page ("rapid diffs"). Without it, the tab says so and links to the normal Changes tab.
+
+### How it works
+
+- Ticking "Viewed", in either tab, remembers the version on your screen. Unticking goes back to the version you had viewed before.
+- GitLab computes and renders the diffs; the extension only picks the version each file starts from.
+- Progress is stored in the extension. Nothing is sent anywhere except to the GitLab instance you're looking at.
+
+### Limitations
+
+- Progress isn't synced between computers, and removing the extension deletes it.
+- After a rebase or a merge from the target branch, a file's changes can include lines that came from the target branch. Such files say so.
+- A comment on a line that only exists in an older version shows up in Overview, but not in Changes, because that diff doesn't contain the line.
+- Open threads in a hidden file are hidden with it; "Show" brings them back.
+- The file count and the `+`/`-` totals at the top are GitLab's, for the whole merge request.
+- Ticks from before the installation can only be taken over in the browser you made them in, because GitLab keeps them there.
+- The extension relies on internals of GitLab's page, so a GitLab update can break it. It checks for that and shows a warning.
+
+### Development
 
 ```sh
 npm install
-npm run build           # Chrome, Chromium, Brave, Edge
-npm run build:firefox   # Firefox
-```
-
-- **Chromium:** open `chrome://extensions`, turn on developer mode, choose
-  _Load unpacked_ and pick `.output/chrome-mv3`.
-- **Firefox:** open `about:debugging#/runtime/this-firefox`, choose _Load
-  Temporary Add-on_ and pick `.output/firefox-mv3/manifest.json`. Firefox
-  removes temporary add-ons when it closes; a permanent install needs a signed
-  build.
-
-## Self-hosted GitLab
-
-gitlab.com works right away. For another instance, open it, right-click the
-extension's icon and choose _Use GitLab Incremental Review on this domain_. The
-browser asks for access to that host only.
-
-The instance needs GitLab's new Changes page ("rapid diffs").
-
-## How it works
-
-- Ticking _Viewed_, in either tab, remembers the version on your screen.
-  Unticking goes back to the version you had viewed before.
-- Progress is stored in the extension, separately for each instance, user and
-  merge request. It isn't synced between computers, and removing the extension
-  deletes it.
-- Files you ticked in GitLab before installing the extension are taken over the
-  first time you open the tab, each from the version you ticked it at. This
-  works in the browser you ticked them in, because GitLab keeps its ticks there.
-
-## Known limits
-
-- After a rebase or a merge from the target branch, a file's incremental diff
-  can include lines that came from the target branch. Such files say so.
-- A comment on a line that exists only in an older version appears in _Overview_
-  but not in _Changes_, because that diff doesn't contain the line.
-- The file count and the `+`/`-` totals at the top are GitLab's, for the whole
-  merge request.
-
-## Development
-
-```sh
-npm run dev        # Chromium with reload on change
-npm run gate       # lint, types, unit tests, both builds
-npm run test:e2e   # built extension in Chromium and Firefox, local fake GitLab
+npm run dev          # Chromium, reloads on change
+npm run gate         # lint, types, unit tests, both builds
+npm run test:e2e     # built extension in Chromium and Firefox, against a local fake GitLab
+npm run zip          # package for Chromium
+npm run zip:firefox  # package for Firefox
 ```
 
 `CHROMIUM_PATH` and `FIREFOX_PATH` override the browsers used by the tests.
+
+To release, raise the version with `npm version <version> --no-git-tag-version`, commit and push to `main`. GitHub Actions tests it, creates the tag and publishes the packages.
+
+### Trademark
+
+GitLab is a trademark of GitLab Inc. This extension is not affiliated with or endorsed by GitLab Inc.
