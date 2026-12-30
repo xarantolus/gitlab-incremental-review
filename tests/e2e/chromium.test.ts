@@ -322,30 +322,48 @@ describe("incremental changes", { timeout: 40_000 }, () => {
 		expect(await page.getByRole("alert").count()).toBe(0);
 	});
 
+	const text = (...lines: string[]) => lines.join("\n");
+	const viewedAll = async (...names: string[]) => {
+		const page = await openIncremental();
+		await summary(page).getByText("not viewed yet").waitFor();
+		for (const name of names) await tick(page, name);
+		await summary(page).getByText("Nothing changed").waitFor();
+		await page.close();
+	};
+	const row = (page: Page, name: string, line: string) =>
+		file(page, name)
+			.locator("tr")
+			.filter({ has: page.getByText(line, { exact: true }) });
+
 	it("leaves out files that only the target branch changed", async () => {
-		gitlab.push({ "a.ts": "a1", "b.ts": "b1", "c.ts": "c1" });
-		const first = await openIncremental();
-		await summary(first).getByText("3 files not viewed yet").waitFor();
-		for (const name of ["a.ts", "b.ts", "c.ts"]) await tick(first, name);
-		await summary(first).getByText("Nothing changed").waitFor();
+		const target = text("1", "2", "3", "4", "5");
 		gitlab.rebase(
-			{ "a.ts": "a1 + target", "b.ts": "b2 + target", "c.ts": "c1" },
-			["a.ts"],
+			{
+				"far.ts": `${target}\nmine`,
+				"near.ts": `${target}\nmine`,
+				"same.ts": "mine",
+			},
+			{ "far.ts": target, "near.ts": target },
+		);
+		await viewedAll("far.ts", "near.ts", "same.ts");
+		const far = text("theirs", "1", "2", "3", "4", "5");
+		const near = text("1", "2", "3", "theirs", "5");
+		gitlab.rebase(
+			{
+				"far.ts": `${far}\nmine`,
+				"near.ts": `${near}\nmine`,
+				"same.ts": "mine",
+			},
+			{ "far.ts": far, "near.ts": near },
 		);
 
 		const page = await openIncremental();
 		await summary(page)
-			.getByText("1 file changed since your last look.")
-			.waitFor();
-		await summary(page)
 			.getByText(
-				"2 unchanged files hidden (1 changed only in the target branch).",
+				"3 unchanged files hidden (2 changed only in the target branch).",
 			)
 			.waitFor();
-		await file(page, "b.ts")
-			.getByText("some lines may come from there")
-			.waitFor();
-		expect(await file(page, "a.ts").isVisible()).toBe(false);
+		expect(await page.locator("diff-file:visible").count()).toBe(0);
 
 		const route = "/gitlab/api/v4/projects/5/merge_requests/7/versions/2";
 		gitlab.failNext(route, { status: 500 });
@@ -353,10 +371,49 @@ describe("incremental changes", { timeout: 40_000 }, () => {
 		await summary(page)
 			.getByText("2 files changed since your last look.")
 			.waitFor();
-		await file(page, "a.ts")
+		await file(page, "far.ts")
 			.getByText("some lines may come from there")
 			.waitFor();
+		await row(page, "far.ts", "theirs").waitFor();
 		expect(await page.getByRole("alert").count()).toBe(0);
+	});
+
+	it("hides the target branch's lines in a file the author changed too", async () => {
+		const target = text("1", "2", "3", "4", "5", "6", "7", "8", "9");
+		gitlab.rebase({ "a.ts": `${target}\nmine` }, { "a.ts": target });
+		await viewedAll("a.ts");
+		// Twice, as in a stack whose lower part keeps changing.
+		const once = target.replace("2", "theirs");
+		gitlab.rebase({ "a.ts": `${once}\nmine` }, { "a.ts": once });
+		const twice = once.replace("5", "theirs again");
+		gitlab.rebase(
+			{ "a.ts": `${twice.replace("8", "8\nfixed")}\nmine` },
+			{ "a.ts": twice },
+		);
+
+		const page = await openIncremental();
+		await row(page, "a.ts", "fixed").waitFor();
+		const note = file(page, "a.ts").getByText(
+			"4 changed lines from the target branch hidden.",
+		);
+		await note.waitFor();
+		expect(await row(page, "a.ts", "theirs").isVisible()).toBe(false);
+		expect(await row(page, "a.ts", "5").isVisible()).toBe(false);
+
+		await page.getByRole("button", { name: "Show them" }).click();
+		await row(page, "a.ts", "theirs").waitFor();
+		await row(page, "a.ts", "theirs again").waitFor();
+		await page.getByRole("button", { name: "Hide them" }).click();
+		await row(page, "a.ts", "theirs").waitFor({ state: "hidden" });
+
+		await row(page, "a.ts", "theirs").evaluate((line) => {
+			const thread = document.createElement("tr");
+			thread.dataset.discussionRow = "true";
+			thread.innerHTML = "<td colspan=3>A comment</td>";
+			line.after(thread);
+		});
+		await row(page, "a.ts", "theirs").waitFor();
+		expect(await row(page, "a.ts", "theirs again").isVisible()).toBe(false);
 	});
 
 	it("shows a changed file even if GitLab's comparison leaves it out", async () => {

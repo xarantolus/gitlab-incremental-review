@@ -1,4 +1,5 @@
 import { z } from "zod/mini";
+import type { DiffLine, FindTargetLines } from "../domain/patches.ts";
 import {
 	type ChangedFile,
 	CommitSha,
@@ -35,13 +36,12 @@ export function addNote(element: HTMLElement, note: HTMLElement): void {
 	element.querySelector('[data-testid="rd-diff-file-header"]')?.after(note);
 }
 
-/** Turns GitLab's HTML for one file into nodes, with `note` in the file's header. */
+/** Turns GitLab's HTML for one file into nodes. */
 export function parseDiffFile(
 	html: string,
 	options: Readonly<{
 		file: ChangedFile;
 		reviewId: string;
-		note?: HTMLElement;
 	}>,
 ): Readonly<{ element: HTMLElement; nodes: DocumentFragment }> | undefined {
 	const template = document.createElement("template");
@@ -55,8 +55,80 @@ export function parseDiffFile(
 		...z.record(z.string(), z.unknown()).parse(data),
 		code_review_id: options.reviewId,
 	});
-	if (options.note) addNote(element, options.note);
 	return { element, nodes };
+}
+
+type Row = Readonly<{ row: Element; lines: readonly DiffLine[] }>;
+
+/** The rows of a diff in either view, with the lines each adds or removes. */
+function readRows(root: ParentNode): readonly Row[] {
+	const rows = [...root.querySelectorAll("tr")];
+	const numberIn = (row: Element, cell: string) => {
+		const found = row.querySelector<HTMLElement>(`${cell} [data-line-number]`);
+		return found ? Number(found.dataset.lineNumber) : undefined;
+	};
+	const textIn = (row: Element, cell: string) =>
+		row.querySelector(`${cell} pre`)?.textContent ?? "";
+	const newLineIn = (row: Element) => numberIn(row, '[data-position="new"]');
+	let after = 0;
+	return rows.map((row, index) => {
+		if (row.matches("[data-hunk-header]")) {
+			const next = rows.slice(index + 1).find((r) => newLineIn(r));
+			after = next ? (newLineIn(next) ?? 1) - 1 : after;
+			return { row, lines: [] };
+		}
+		const lines: DiffLine[] = [];
+		const removed = '[data-change="removed"]';
+		const line = numberIn(row, removed);
+		if (line !== undefined)
+			lines.push({ kind: "removed", line, after, text: textIn(row, removed) });
+		const added = '[data-change="added"]';
+		const newLine = numberIn(row, added);
+		if (newLine !== undefined)
+			lines.push({ kind: "added", line: newLine, text: textIn(row, added) });
+		after = newLineIn(row) ?? after;
+		return { row, lines };
+	});
+}
+
+/** The added and removed lines in GitLab's HTML for one file. */
+export function parseLines(html: string): readonly DiffLine[] {
+	const template = document.createElement("template");
+	template.innerHTML = html;
+	return readRows(template.content).flatMap(({ lines }) => lines);
+}
+
+/**
+ * Marks the lines that came from the target branch, and all of a section that has no others. The
+ * style sheet hides what is marked, except for lines with a thread. Returns how many lines those are,
+ * or undefined if none of the author's lines were found, in which case nothing is marked.
+ */
+export function markTargetLines(
+	element: HTMLElement,
+	findTargetLines: FindTargetLines,
+): number | undefined {
+	const rows = readRows(element);
+	const all = rows.flatMap(({ lines }) => lines);
+	const fromTarget = findTargetLines(all);
+	if (fromTarget.size === all.length) return undefined;
+	const sections: Row[][] = [[]];
+	for (const row of rows) {
+		if (row.row.matches("[data-hunk-header]")) sections.push([]);
+		sections.at(-1)?.push(row);
+	}
+	const onlyTarget = (lines: readonly DiffLine[]) =>
+		lines.length > 0 && lines.every((line) => fromTarget.has(line));
+	let count = 0;
+	for (const section of sections) {
+		const whole = onlyTarget(section.flatMap(({ lines }) => lines));
+		for (const { row, lines } of section) {
+			// Side by side, a row can hold two lines and is shown if one of them is the author's.
+			if (onlyTarget(lines)) count += lines.length;
+			else if (!whole) continue;
+			row.classList.add("gir-target-line");
+		}
+	}
+	return count;
 }
 
 /** Runs whenever files appear in the list, at any depth: streamed ones sit in a wrapper. */

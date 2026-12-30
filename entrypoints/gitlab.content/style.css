@@ -52,9 +52,14 @@ diff-file[data-gir-pending] [data-file-body] {
 }
 
 /* GitLab's button for opening the file is stretched over its whole header, including our note. */
-.gir-file-note a {
+.gir-file-note :is(a, button) {
 	position: relative;
 	z-index: 1;
+}
+
+diff-file:not([data-gir-show-target])
+	.gir-target-line:not(:has(+ [data-discussion-row])) {
+	display: none;
 }
 
 [data-collapsed] .gir-thread-note {

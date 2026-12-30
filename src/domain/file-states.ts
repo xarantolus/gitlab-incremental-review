@@ -1,4 +1,10 @@
-import { isSamePatch, type Patches } from "./patches.ts";
+import {
+	type FindTargetLines,
+	hasSameLines,
+	isSamePatch,
+	type Patches,
+	targetLineFinder,
+} from "./patches.ts";
 import type {
 	ChangedFile,
 	CommitSha,
@@ -22,6 +28,8 @@ export type FileState = Readonly<{ file: ChangedFile }> &
 				since: Version;
 				change: ChangedFile;
 				rebased: boolean;
+				/** Undefined when the lines can't be told apart. */
+				findTargetLines: FindTargetLines | undefined;
 				/** GitLab must still be asked about this file alone; until then it is shown. */
 				unconfirmed: boolean;
 		  }>
@@ -41,7 +49,7 @@ export type ReviewState = Readonly<{
 export type ChangesSince = ReadonlyMap<CommitSha, readonly ChangedFile[]>;
 
 /** What asking GitLab about a single file showed, by `findingKey`. */
-export type Finding = "unchanged" | "changed";
+export type Finding = "unchanged" | "changed-by-target" | "changed";
 export type Findings = ReadonlyMap<string, Finding>;
 export const findingKey = (path: FilePath, since: CommitSha) =>
 	`${since} ${path}`;
@@ -119,13 +127,19 @@ export function reviewState(input: {
 			return { ...unchanged, onlyByTarget: change !== undefined };
 		const finding = findings.get(findingKey(file.newPath, headSha));
 		if (finding === "unchanged") return unchanged;
+		if (finding === "changed-by-target")
+			return { ...unchanged, onlyByTarget: true };
+		const before = patches.get(since.id)?.get(change?.oldPath ?? file.newPath);
+		const after = patchAt(latest);
 		return {
 			kind: "changed",
 			file,
 			since,
 			change: change ?? { ...file, oldPath: file.newPath },
 			rebased,
-			unconfirmed: !change && !finding,
+			findTargetLines: rebased ? targetLineFinder(before, after) : undefined,
+			unconfirmed:
+				!finding && (!change || (rebased && hasSameLines(before, after))),
 		};
 	});
 

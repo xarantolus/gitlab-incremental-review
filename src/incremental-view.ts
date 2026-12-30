@@ -17,8 +17,10 @@ import {
 	diffList,
 	hasKnownFiles,
 	isParallel,
+	markTargetLines,
 	observeAddedFiles,
 	parseDiffFile,
+	parseLines,
 } from "./gitlab/diff-list.ts";
 import { type DiffsApp, gitlabViewedIds } from "./gitlab/diffs-app.ts";
 import type { MergeRequestPage } from "./gitlab/page.ts";
@@ -97,14 +99,28 @@ export function startIncrementalView(options: {
 		isUnchanged(s) && openThreads.has(s.file.hash);
 	const isHidden = (s: FileState) => isUnchanged(s) && !needsAnswer(s);
 
-	const noteFor = (s: FileState): HTMLElement | undefined => {
-		if (s.kind !== "changed") return undefined;
+	const noteFor = (
+		s: Extract<FileState, { kind: "changed" }>,
+		element: HTMLElement,
+	): HTMLElement => {
+		const hiddenLines = s.findTargetLines
+			? markTargetLines(element, s.findTargetLines)
+			: undefined;
 		const note = el(
 			"div",
 			"gir-file-note",
 			`Changes since version ${s.since.number}.`,
 		);
-		if (s.rebased) {
+		if (hiddenLines) {
+			const toggle = button("Show them", () => {
+				const shown = element.toggleAttribute("data-gir-show-target");
+				toggle.textContent = shown ? "Hide them" : "Show them";
+			});
+			note.append(
+				`${plural(hiddenLines, "changed line")} from the target branch hidden.`,
+				toggle,
+			);
+		} else if (s.rebased && hiddenLines === undefined) {
 			note.append(
 				"The target branch was updated in between, so some lines may come from there.",
 			);
@@ -136,15 +152,12 @@ export function startIncrementalView(options: {
 				s.kind === "changed" && viewedIds.has(s.file.codeReviewId)
 					? `${s.file.codeReviewId}-${s.since.headSha.slice(0, 8)}`
 					: s.file.codeReviewId;
-			const note = noteFor(s);
-			const parsed = parseDiffFile(html, {
-				file: s.file,
-				reviewId,
-				...(note ? { note } : {}),
-			});
+			const parsed = parseDiffFile(html, { file: s.file, reviewId });
 			if (!parsed)
 				throw new Error("GitLab sent a diff this extension can't read.");
 			if (!element.isConnected || element.dataset.girPending !== wanted) return;
+			if (s.kind === "changed")
+				addNote(parsed.element, noteFor(s, parsed.element));
 			parsed.element.dataset.girDiff = wanted;
 			element.replaceWith(parsed.nodes);
 		} catch (error) {
@@ -380,7 +393,13 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 					{ to: latest.id, since: headSha, file: s.change, parallel: false },
 					signal,
 				).then(
-					(): Finding => "changed",
+					(html): Finding => {
+						const lines = parseLines(html);
+						const fromTarget = s.findTargetLines?.(lines).size ?? 0;
+						return lines.length > 0 && fromTarget === lines.length
+							? "changed-by-target"
+							: "changed";
+					},
 					(error: unknown): Finding | undefined =>
 						error instanceof RequestError && error.status === 404
 							? "unchanged"

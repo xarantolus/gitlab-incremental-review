@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
+import { diffSections, diffTable, patchText } from "./fake-diff.ts";
 
 type Files = Readonly<Record<string, string>>;
 type Failure = Readonly<{ status: number; headers?: Record<string, string> }>;
@@ -70,15 +71,10 @@ export async function startFakeGitlab(
 	const mrPath = `${root}/group/shop/-/merge_requests/7`;
 	const head = (number: number) => sha1(`version ${number}`);
 	const base = sha1("target");
-	/** Versions from which on the target branch was newer, with the files only it changed then. */
-	const targetMoves = new Map<number, readonly string[]>();
+	/** The target branch's files at each version. */
+	const bases: Files[] = [];
 	const baseAt = (number: number) =>
-		sha1(`target ${[...targetMoves.keys()].filter((n) => n <= number).length}`);
-	/** The merge request's own text for a file: what it had before only the target changed it. */
-	const ownText = (path: string, number: number): string | undefined =>
-		targetMoves.get(number)?.includes(path)
-			? ownText(path, number - 1)
-			: versions[number - 1]?.[path];
+		sha1(`target ${JSON.stringify(bases[number - 1] ?? {})}`);
 
 	const changed = (to: number, since?: string) => {
 		const now = versions[to - 1] ?? {};
@@ -91,6 +87,8 @@ export async function startFakeGitlab(
 
 	const diffFile = (path: string, text: string, to: number, since = base) => {
 		const id = sha1(path + text);
+		const then = versions[versions.findIndex((_, i) => head(i + 1) === since)];
+		const rows = then ? diffTable(diffSections(then[path], text)) : "";
 		const data = {
 			viewer: "text_inline",
 			old_path: path,
@@ -101,7 +99,7 @@ export async function startFakeGitlab(
 		return `<diff-file id="${sha1(path)}" data-code-review-id="${id}" data-file-data="${escapeHtml(JSON.stringify(data))}">
 <article><div class="sticky"><header data-testid="rd-diff-file-header"><button class="toggle" aria-label="Show file contents"></button><h3>${escapeHtml(path)}</h3>
 <label><input type="checkbox" data-viewed-checkbox disabled>Viewed</label></header></div>
-<div data-file-body><pre>${escapeHtml(since === base ? text : `only new: ${text}`)}</pre></div></article>
+<div data-file-body><pre>${escapeHtml(since === base ? text : `only new: ${text}`)}</pre>${rows}</div></article>
 <diff-file-mounted></diff-file-mounted></diff-file>`;
 	};
 
@@ -214,15 +212,16 @@ export async function startFakeGitlab(
 				url.pathname,
 			)?.[1];
 		if (version) {
-			const diffs = Object.keys(versions[Number(version) - 1] ?? {}).map(
-				(path) => ({
+			const target = bases[Number(version) - 1] ?? {};
+			const diffs = Object.entries(versions[Number(version) - 1] ?? {}).map(
+				([path, text]) => ({
 					old_path: path,
 					new_path: path,
 					a_mode: "100644",
 					b_mode: "100644",
 					collapsed: false,
 					too_large: false,
-					diff: `@@ -${version} +${version} @@\n-old\n+${ownText(path, Number(version))}\n`,
+					diff: patchText(diffSections(target[path], text)),
 				}),
 			);
 			return answer("application/json", JSON.stringify({ diffs }));
@@ -260,10 +259,15 @@ export async function startFakeGitlab(
 		requests,
 		comment: (path: string, { resolved = false } = {}) =>
 			void threads.push({ path, resolved }),
-		push: (files: Files) => void versions.push(files),
-		/** Pushes a version rebased onto a newer target, which alone changed the files named. */
-		rebase: (files: Files, onlyByTarget: readonly string[]) =>
-			void targetMoves.set(versions.push(files), onlyByTarget),
+		push: (files: Files) => {
+			bases.push(bases.at(-1) ?? {});
+			versions.push(files);
+		},
+		/** Pushes a version that sits on another state of the target branch. */
+		rebase: (files: Files, target: Files) => {
+			bases.push(target);
+			versions.push(files);
+		},
 		/** GitLab stops comparing versions after some number of files, without saying so. */
 		cutComparisonsTo: (count: number) => {
 			listLimit = count;
