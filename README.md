@@ -45,7 +45,7 @@ The instance needs GitLab's new Changes page ("rapid diffs"). Without it, the ta
 ### Limitations
 
 - Progress isn't synced between computers, and removing the extension deletes it.
-- After a rebase or a merge from the target branch, files that only the target branch changed are hidden. If the author changed a file as well, its changes can include lines from the target branch; such files say so.
+- After a rebase or a merge from the target branch, files that only the target branch changed are hidden. If the author changed a file as well, the target branch's lines in it are hidden behind a button. Lines that touch the author's stay visible, and if GitLab doesn't provide what is needed to tell them apart, the file says so.
 - A comment on a line that only exists in an older version shows up in Overview, but not in Changes, because that diff doesn't contain the line.
 - The file count and the `+`/`-` totals at the top are GitLab's, for the whole merge request.
 - Ticks from before the installation can only be taken over in the browser you made them in, because GitLab keeps them there.

@@ -109,7 +109,7 @@ export function startIncrementalView(options: {
 		const note = el(
 			"div",
 			"gir-file-note",
-			`Changes since version ${s.since.number}.`,
+			el("span", "", `Changes since version ${s.since.number}.`),
 		);
 		if (hiddenLines) {
 			const toggle = button("Show them", () => {
@@ -117,12 +117,20 @@ export function startIncrementalView(options: {
 				toggle.textContent = shown ? "Hide them" : "Show them";
 			});
 			note.append(
-				`${plural(hiddenLines, "changed line")} from the target branch hidden.`,
+				el(
+					"span",
+					"",
+					`${plural(hiddenLines, "changed line")} from the target branch hidden.`,
+				),
 				toggle,
 			);
 		} else if (s.rebased && hiddenLines === undefined) {
 			note.append(
-				"The target branch was updated in between, so some lines may come from there.",
+				el(
+					"span",
+					"",
+					"The target branch was updated in between, so some lines may come from there.",
+				),
 			);
 		}
 		return note;
