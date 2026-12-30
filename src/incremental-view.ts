@@ -1,5 +1,7 @@
 import {
 	type FileState,
+	type Finding,
+	findingKey,
 	type ReviewState,
 	reviewState,
 	ticksWeMissed,
@@ -26,6 +28,7 @@ import {
 	fetchHead,
 	fetchOpenThreads,
 	fetchPatches,
+	RequestError,
 } from "./gitlab/requests.ts";
 import type { ReviewStore } from "./storage/reviews.ts";
 import { createBar } from "./ui/bar.ts";
@@ -66,6 +69,8 @@ export function startIncrementalView(options: {
 	const kept = new Set<string>();
 	const failed = new Map<FileHash, HTMLElement>();
 	const changesSince = new Map<Version["headSha"], readonly ChangedFile[]>();
+	const filesAt = new Map<Version["headSha"], readonly ChangedFile[]>();
+	const findings = new Map<string, Finding>();
 	const patches = new Map<DiffId, Patches>();
 	let files: readonly ChangedFile[] | undefined;
 	let state: ReviewState | undefined;
@@ -76,6 +81,15 @@ export function startIncrementalView(options: {
 	let refreshAgain = false;
 
 	const list = () => diffList(document);
+
+	/** A version never changes, so its files are fetched once. */
+	const loadFilesAt = async (version: Version) => {
+		const known = filesAt.get(version.headSha);
+		if (known) return known;
+		const found = await fetchChangedFiles(app, { to: version.id }, signal);
+		filesAt.set(version.headSha, found);
+		return found;
+	};
 
 	const isUnchanged = (s: FileState) =>
 		s.kind === "unchanged" && !kept.has(s.file.newPath);
@@ -232,7 +246,7 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 			try {
 				const older = app.versions.slice(1).map(async (version) => ({
 					version,
-					files: await fetchChangedFiles(app, { to: version.id }, signal),
+					files: await loadFilesAt(version),
 				}));
 				versions.push(...(await Promise.all(older)));
 			} catch (error) {
@@ -274,7 +288,7 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 				app.versions
 					.filter((v) => needed.has(v.headSha))
 					.map(async (v) => {
-						const then = await fetchChangedFiles(app, { to: v.id }, signal);
+						const then = await loadFilesAt(v);
 						idsAt.set(
 							v.headSha,
 							then.map((f) => f.codeReviewId),
@@ -332,11 +346,11 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 	 * Gets what is needed to tell the author's changes from the target branch's. Without it, files are
 	 * shown that wouldn't have to be, each with a note, so a failure isn't worth a message.
 	 */
-	const loadPatches = async (current: ReviewState): Promise<boolean> => {
+	const loadPatches = async (current: ReviewState) => {
 		const rebased = current.files.flatMap((s) =>
 			s.kind === "changed" && s.rebased ? [s.since.id] : [],
 		);
-		if (rebased.length === 0) return false;
+		if (rebased.length === 0) return;
 		const missing = [...new Set([latest.id, ...rebased])].filter(
 			(id) => !patches.has(id),
 		);
@@ -353,7 +367,29 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 			}),
 		);
 		signal.throwIfAborted();
-		return missing.length > 0;
+	};
+
+	/** If GitLab doesn't answer, the file stays on the page and loading its diff shows the error. */
+	const askAboutFiles = async (current: ReviewState) => {
+		await Promise.all(
+			current.files.map(async (s) => {
+				if (s.kind !== "changed" || !s.unconfirmed) return;
+				const { headSha } = s.since;
+				const finding = await fetchDiffFile(
+					app,
+					{ to: latest.id, since: headSha, file: s.change, parallel: false },
+					signal,
+				).then(
+					(): Finding => "changed",
+					(error: unknown): Finding | undefined =>
+						error instanceof RequestError && error.status === 404
+							? "unchanged"
+							: undefined,
+				);
+				if (finding) findings.set(findingKey(s.file.newPath, headSha), finding);
+			}),
+		);
+		signal.throwIfAborted();
 	};
 
 	const compute = async () => {
@@ -372,10 +408,11 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 					.filter((v) => !changesSince.has(v.headSha))
 					.map(async (v) => {
 						const range = { to: latest.id, since: v.headSha };
-						changesSince.set(
-							v.headSha,
-							await fetchChangedFiles(app, range, signal),
-						);
+						const [changed] = await Promise.all([
+							fetchChangedFiles(app, range, signal),
+							loadFilesAt(v),
+						]);
+						changesSince.set(v.headSha, changed);
 					}),
 			);
 			const evaluate = () =>
@@ -383,13 +420,15 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 					files: files ?? [],
 					logs,
 					changes: changesSince,
+					filesAt,
+					findings,
 					versions: app.versions,
 					latest,
 					patches,
 				});
-			const result = evaluate();
-			const learned = await loadPatches(result);
-			return { result: learned ? evaluate() : result, unreadable };
+			await loadPatches(evaluate());
+			await askAboutFiles(evaluate());
+			return { result: evaluate(), unreadable };
 		};
 
 		if (!state) await importGitlabTicks(files);

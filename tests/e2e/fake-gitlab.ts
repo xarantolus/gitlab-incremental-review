@@ -63,6 +63,7 @@ export async function startFakeGitlab(
 		rewrite = (html) => html,
 	} = options;
 	const versions: Files[] = [];
+	let listLimit = Number.POSITIVE_INFINITY;
 	const failures = new Map<string, Failure[]>();
 	const requests: string[] = [];
 	const threads: { path: string; resolved: boolean }[] = [];
@@ -165,7 +166,8 @@ export async function startFakeGitlab(
 				rewrite(page(url.searchParams.get("commit_id"))),
 			);
 		if (route === "/diff_files_metadata") {
-			const diff_files = changed(to, since).map(([path, text]) => ({
+			const listed = changed(to, since).slice(0, since ? listLimit : undefined);
+			const diff_files = listed.map(([path, text]) => ({
 				old_path: path,
 				new_path: path,
 				file_hash: sha1(path),
@@ -262,6 +264,10 @@ export async function startFakeGitlab(
 		/** Pushes a version rebased onto a newer target, which alone changed the files named. */
 		rebase: (files: Files, onlyByTarget: readonly string[]) =>
 			void targetMoves.set(versions.push(files), onlyByTarget),
+		/** GitLab stops comparing versions after some number of files, without saying so. */
+		cutComparisonsTo: (count: number) => {
+			listLimit = count;
+		},
 		failNext: (route: string, ...answers: Failure[]) =>
 			void failures.set(route, answers),
 		close: () =>

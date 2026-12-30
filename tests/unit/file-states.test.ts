@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
 	type ChangesSince,
+	findingKey,
 	reviewState,
 	versionsTickedInGitlab,
 	versionsToCompare,
@@ -19,6 +20,9 @@ const decide = (given: {
 	files: ChangedFile[];
 	logs?: Record<string, ReviewLog>;
 	changes?: Record<number, ChangedFile[]>;
+	/** Files at each version; by default the same as now. */
+	filesAt?: Record<number, ChangedFile[]>;
+	findings?: Parameters<typeof reviewState>[0]["findings"];
 	versions?: Version[];
 	patches?: Parameters<typeof reviewState>[0]["patches"];
 }) => {
@@ -39,6 +43,13 @@ const decide = (given: {
 			files: given.files,
 			logs,
 			changes,
+			filesAt: new Map(
+				versions.map((v) => [
+					v.headSha,
+					given.filesAt?.[v.number] ?? given.files,
+				]),
+			),
+			findings: given.findings ?? new Map(),
 			versions,
 			latest,
 			patches: given.patches ?? new Map(),
@@ -68,6 +79,27 @@ describe("what the reviewer sees for a file", () => {
 			changes: { 1: [file("b")] },
 		});
 		expect(state.files.map((s) => s.kind)).toEqual(["unchanged", "new"]);
+	});
+
+	it("doesn't take a file for unchanged because GitLab's list leaves it out", () => {
+		const now = file("a");
+		const then = { ...now, codeReviewId: CodeReviewId.parse("e".repeat(40)) };
+		const look = (finding?: "changed" | "unchanged") =>
+			decide({
+				files: [now],
+				logs: { a: [review(1)] },
+				changes: { 1: [] },
+				filesAt: { 1: [then] },
+				findings: new Map(
+					finding ? [[findingKey(path("a"), sha(1)), finding]] : [],
+				),
+			}).state.files[0];
+		expect(look()).toMatchObject({ kind: "changed", unconfirmed: true });
+		expect(look("changed")).toMatchObject({
+			kind: "changed",
+			unconfirmed: false,
+		});
+		expect(look("unchanged")?.kind).toBe("unchanged");
 	});
 
 	it("starts each file at the version it was last viewed at", () => {

@@ -22,6 +22,8 @@ export type FileState = Readonly<{ file: ChangedFile }> &
 				since: Version;
 				change: ChangedFile;
 				rebased: boolean;
+				/** GitLab must still be asked about this file alone; until then it is shown. */
+				unconfirmed: boolean;
 		  }>
 		| Readonly<{ kind: "viewed-version-gone" }>
 	);
@@ -37,6 +39,12 @@ export type ReviewState = Readonly<{
 
 /** Files changed since a version, keyed by that version's head. */
 export type ChangesSince = ReadonlyMap<CommitSha, readonly ChangedFile[]>;
+
+/** What asking GitLab about a single file showed, by `findingKey`. */
+export type Finding = "unchanged" | "changed";
+export type Findings = ReadonlyMap<string, Finding>;
+export const findingKey = (path: FilePath, since: CommitSha) =>
+	`${since} ${path}`;
 
 const lastReview = (log: ReviewLog) => log[log.length - 1] ?? log[0];
 
@@ -58,13 +66,18 @@ export function versionsToCompare(
 export function reviewState(input: {
 	files: readonly ChangedFile[];
 	logs: ReviewLogs;
+	/** GitLab cuts these off when very many files changed, so a file missing here proves nothing. */
 	changes: ChangesSince;
+	/** All files of the merge request at a version, keyed by its head. */
+	filesAt: ReadonlyMap<CommitSha, readonly ChangedFile[]>;
+	findings: Findings;
 	versions: readonly Version[];
 	latest: Version;
 	/** Needed only for versions with another base than the latest; may be incomplete. */
 	patches: ReadonlyMap<DiffId, Patches>;
 }): ReviewState {
-	const { files, logs, changes, versions, latest, patches } = input;
+	const { files, logs, changes, filesAt, findings, versions, latest, patches } =
+		input;
 	const renamedTo = (path: FilePath, log: ReviewLog, newPath?: FilePath) =>
 		changes
 			.get(lastReview(log).headSha)
@@ -92,18 +105,27 @@ export function reviewState(input: {
 		const changed = changes.get(headSha);
 		if (!since || !changed) return { kind: "viewed-version-gone", file };
 		const change = changed.find((c) => c.newPath === file.newPath);
-		if (!change) return unchanged;
+		const sameContent = filesAt
+			.get(headSha)
+			?.some(
+				(f) =>
+					f.newPath === file.newPath && f.codeReviewId === file.codeReviewId,
+			);
+		if (!change && sameContent) return unchanged;
 		const rebased = since.baseSha !== latest.baseSha;
 		const patchAt = (version: Version) =>
 			patches.get(version.id)?.get(file.newPath);
 		if (rebased && isSamePatch(patchAt(since), patchAt(latest)))
-			return { ...unchanged, onlyByTarget: true };
+			return { ...unchanged, onlyByTarget: change !== undefined };
+		const finding = findings.get(findingKey(file.newPath, headSha));
+		if (finding === "unchanged") return unchanged;
 		return {
 			kind: "changed",
 			file,
 			since,
-			change,
+			change: change ?? { ...file, oldPath: file.newPath },
 			rebased,
+			unconfirmed: !change && !finding,
 		};
 	});
 

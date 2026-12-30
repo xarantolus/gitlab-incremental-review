@@ -169,7 +169,7 @@ describe("incremental changes", { timeout: 40_000 }, () => {
 		await file(incremental, "a.ts")
 			.getByText("Changes since version 1.")
 			.waitFor();
-		expect(listRequests() - before).toBe(2);
+		expect(listRequests() - before).toBe(3);
 	});
 
 	const reload = async (page: Page) => {
@@ -357,6 +357,14 @@ describe("incremental changes", { timeout: 40_000 }, () => {
 			.getByText("some lines may come from there")
 			.waitFor();
 		expect(await page.getByRole("alert").count()).toBe(0);
+	});
+
+	it("shows a changed file even if GitLab's comparison leaves it out", async () => {
+		await reviewedOnce();
+		gitlab.cutComparisonsTo(0);
+		const page = await openIncremental();
+		await file(page, "a.ts").getByText("only new: a2").waitFor();
+		expect(await file(page, "b.ts").isVisible()).toBe(false);
 	});
 
 	it("names viewed files that no longer differ from the target branch", async () => {
