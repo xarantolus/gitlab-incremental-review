@@ -93,6 +93,8 @@ const DiffFile = z.pipe(
 		new_path: FilePath,
 		file_hash: FileHash,
 		code_review_id: CodeReviewId,
+		added_lines: z.nullish(z.number()),
+		removed_lines: z.nullish(z.number()),
 	}),
 	z.transform(
 		(f): ChangedFile => ({
@@ -100,6 +102,10 @@ const DiffFile = z.pipe(
 			newPath: f.new_path,
 			hash: f.file_hash,
 			codeReviewId: f.code_review_id,
+			changedLines:
+				typeof f.added_lines === "number" && typeof f.removed_lines === "number"
+					? f.added_lines + f.removed_lines
+					: undefined,
 		}),
 	),
 );

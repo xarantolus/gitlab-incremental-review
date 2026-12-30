@@ -9,6 +9,12 @@ const sha1 = (text: string) => createHash("sha1").update(text).digest("hex");
 const escapeHtml = (text: string) =>
 	text.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 
+/** Files given as one word get more lines, so that a change to them is shorter than the file. */
+const contentOf = (text: string | undefined) =>
+	text === undefined || text.includes("\n")
+		? text
+		: [text, "same 1", "same 2", "same 3"].join("\n");
+
 const PAGE_SCRIPT = `
 const store = "code-review-" + JSON.parse(document.querySelector("[data-rapid-diffs]").dataset.appData).mr_path;
 const ids = () => JSON.parse(localStorage.getItem(store) ?? "[]");
@@ -85,10 +91,17 @@ export async function startFakeGitlab(
 		return Object.entries(now).filter(([path, text]) => before[path] !== text);
 	};
 
+	const sectionsOf = (path: string, text: string, to: number, since = base) => {
+		const then =
+			since === base
+				? bases[to - 1]
+				: versions[versions.findIndex((_, i) => head(i + 1) === since)];
+		return diffSections(contentOf(then?.[path]), contentOf(text));
+	};
+
 	const diffFile = (path: string, text: string, to: number, since = base) => {
 		const id = sha1(path + text);
-		const then = versions[versions.findIndex((_, i) => head(i + 1) === since)];
-		const rows = then ? diffTable(diffSections(then[path], text)) : "";
+		const rows = diffTable(sectionsOf(path, text, to, since));
 		const data = {
 			viewer: "text_inline",
 			old_path: path,
@@ -99,7 +112,7 @@ export async function startFakeGitlab(
 		return `<diff-file id="${sha1(path)}" data-code-review-id="${id}" data-file-data="${escapeHtml(JSON.stringify(data))}">
 <article><div class="sticky"><header data-testid="rd-diff-file-header"><button class="toggle" aria-label="Show file contents"></button><h3>${escapeHtml(path)}</h3>
 <label><input type="checkbox" data-viewed-checkbox disabled>Viewed</label></header></div>
-<div data-file-body><pre>${escapeHtml(since === base ? text : `only new: ${text}`)}</pre>${rows}</div></article>
+<div data-file-body>${since === base ? "" : `<pre>only new: ${escapeHtml(text)}</pre>`}${rows}</div></article>
 <diff-file-mounted></diff-file-mounted></diff-file>`;
 	};
 
@@ -165,12 +178,17 @@ export async function startFakeGitlab(
 			);
 		if (route === "/diff_files_metadata") {
 			const listed = changed(to, since).slice(0, since ? listLimit : undefined);
-			const diff_files = listed.map(([path, text]) => ({
-				old_path: path,
-				new_path: path,
-				file_hash: sha1(path),
-				code_review_id: sha1(path + text),
-			}));
+			const diff_files = listed.map(([path, text]) => {
+				const lines = sectionsOf(path, text, to, since).flat();
+				return {
+					old_path: path,
+					new_path: path,
+					file_hash: sha1(path),
+					code_review_id: sha1(path + text),
+					added_lines: lines.filter((l) => l.kind === "added").length,
+					removed_lines: lines.filter((l) => l.kind === "removed").length,
+				};
+			});
 			return answer("application/json", JSON.stringify({ diff_files }));
 		}
 		if (
@@ -221,7 +239,9 @@ export async function startFakeGitlab(
 					b_mode: "100644",
 					collapsed: false,
 					too_large: false,
-					diff: patchText(diffSections(target[path], text)),
+					diff: patchText(
+						diffSections(contentOf(target[path]), contentOf(text)),
+					),
 				}),
 			);
 			return answer("application/json", JSON.stringify({ diffs }));

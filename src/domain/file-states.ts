@@ -135,7 +135,11 @@ export function reviewState(input: {
 			kind: "changed",
 			file,
 			since,
-			change: change ?? { ...file, oldPath: file.newPath },
+			change: change ?? {
+				...file,
+				oldPath: file.newPath,
+				changedLines: undefined,
+			},
 			rebased,
 			findTargetLines: rebased ? targetLineFinder(before, after) : undefined,
 			unconfirmed:

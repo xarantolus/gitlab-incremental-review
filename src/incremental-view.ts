@@ -8,7 +8,7 @@ import {
 	versionsTickedInGitlab,
 	versionsToCompare,
 } from "./domain/file-states.ts";
-import type { Patches } from "./domain/patches.ts";
+import { isShorter, type Patches } from "./domain/patches.ts";
 import { countOpenThreads } from "./domain/threads.ts";
 import type { ChangedFile, DiffId, FileHash, Version } from "./domain/types.ts";
 import {
@@ -17,6 +17,7 @@ import {
 	diffList,
 	hasKnownFiles,
 	isParallel,
+	linesIn,
 	markTargetLines,
 	observeAddedFiles,
 	parseDiffFile,
@@ -102,10 +103,8 @@ export function startIncrementalView(options: {
 	const noteFor = (
 		s: Extract<FileState, { kind: "changed" }>,
 		element: HTMLElement,
+		hiddenLines: number | undefined,
 	): HTMLElement => {
-		const hiddenLines = s.findTargetLines
-			? markTargetLines(element, s.findTargetLines)
-			: undefined;
 		const note = el(
 			"div",
 			"gir-file-note",
@@ -136,6 +135,42 @@ export function startIncrementalView(options: {
 		return note;
 	};
 
+	/** The lines of a diff, also when GitLab shows it collapsed. */
+	const lengthOf = (element: HTMLElement, file: ChangedFile) => {
+		const shown = linesIn(element).length;
+		if (shown > 0) return shown;
+		// Nothing on display can also mean that only whitespace changed.
+		return app.showWhitespace ? file.changedLines : undefined;
+	};
+
+	/** The file's whole diff, if that is less to read than the changes since the last look. */
+	const loadShorterDiff = async (
+		s: Extract<FileState, { kind: "changed" }>,
+		changes: number | undefined,
+		options: { parallel: boolean; reviewId: string },
+	) => {
+		if (!isShorter(s.file.changedLines, changes)) return undefined;
+		const { parallel, reviewId } = options;
+		const html = await fetchDiffFile(
+			app,
+			{ to: latest.id, file: s.file, parallel },
+			signal,
+		).catch(() => undefined);
+		signal.throwIfAborted();
+		const parsed = html && parseDiffFile(html, { file: s.file, reviewId });
+		if (!parsed || !isShorter(lengthOf(parsed.element, s.file), changes))
+			return undefined;
+		addNote(
+			parsed.element,
+			el(
+				"div",
+				"gir-file-note",
+				`Shown in full, which is shorter than the changes since version ${s.since.number}.`,
+			),
+		);
+		return parsed;
+	};
+
 	const loadDiff = async (s: FileState, element: HTMLElement) => {
 		const wanted = wantedDiff(s);
 		const { hash } = s.file;
@@ -145,12 +180,13 @@ export function startIncrementalView(options: {
 		try {
 			const viewedIds = gitlabViewedIds(app, localStorage);
 			const source = s.kind === "changed" ? s.change : s.file;
+			const parallel = isParallel(element);
 			const html = await fetchDiffFile(
 				app,
 				{
 					to: latest.id,
 					file: source,
-					parallel: isParallel(element),
+					parallel,
 					...(s.kind === "changed" ? { since: s.since.headSha } : {}),
 				},
 				signal,
@@ -160,12 +196,20 @@ export function startIncrementalView(options: {
 				s.kind === "changed" && viewedIds.has(s.file.codeReviewId)
 					? `${s.file.codeReviewId}-${s.since.headSha.slice(0, 8)}`
 					: s.file.codeReviewId;
-			const parsed = parseDiffFile(html, { file: s.file, reviewId });
+			let parsed = parseDiffFile(html, { file: s.file, reviewId });
 			if (!parsed)
 				throw new Error("GitLab sent a diff this extension can't read.");
+			if (s.kind === "changed") {
+				const hiddenLines = s.findTargetLines
+					? markTargetLines(parsed.element, s.findTargetLines)
+					: undefined;
+				addNote(parsed.element, noteFor(s, parsed.element, hiddenLines));
+				const length = lengthOf(parsed.element, s.change);
+				const changes = length && length - (hiddenLines ?? 0);
+				parsed =
+					(await loadShorterDiff(s, changes, { parallel, reviewId })) ?? parsed;
+			}
 			if (!element.isConnected || element.dataset.girPending !== wanted) return;
-			if (s.kind === "changed")
-				addNote(parsed.element, noteFor(s, parsed.element));
 			parsed.element.dataset.girDiff = wanted;
 			element.replaceWith(parsed.nodes);
 		} catch (error) {

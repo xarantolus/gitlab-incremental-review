@@ -97,6 +97,13 @@ export function hasSameLines(
 	);
 }
 
+/** Whether the whole diff of a file is certainly shorter. Zero can also mean GitLab left lines out. */
+export const isShorter = (
+	whole: number | undefined,
+	changes: number | undefined,
+): boolean =>
+	whole !== undefined && changes !== undefined && whole > 0 && whole < changes;
+
 export type FindTargetLines = (
 	lines: readonly DiffLine[],
 ) => ReadonlySet<DiffLine>;

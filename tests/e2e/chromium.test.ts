@@ -416,6 +416,31 @@ describe("incremental changes", { timeout: 40_000 }, () => {
 		expect(await row(page, "a.ts", "theirs again").isVisible()).toBe(false);
 	});
 
+	it("shows a file in full when that is shorter than the changes", async () => {
+		const target = text("1", "2", "3");
+		const long = text("a", "b", "c", "d", "e", "f");
+		gitlab.rebase({ "a.ts": `${target}\n${long}` }, { "a.ts": target });
+		await viewedAll("a.ts");
+		gitlab.rebase({ "a.ts": `${target}\nshort` }, { "a.ts": target });
+
+		let page = await openIncremental();
+		await file(page, "a.ts")
+			.getByText(
+				"Shown in full, which is shorter than the changes since version 1.",
+			)
+			.waitFor();
+		await row(page, "a.ts", "short").waitFor();
+		expect(await row(page, "a.ts", "a").count()).toBe(0);
+		await tick(page, "a.ts");
+		await summary(page).getByText("Nothing changed").waitFor();
+
+		gitlab.rebase({ "a.ts": `${target}\nshort\nnext` }, { "a.ts": target });
+		page = await openIncremental();
+		await file(page, "a.ts").getByText("Changes since version 2.").waitFor();
+		await row(page, "a.ts", "next").waitFor();
+		expect(await row(page, "a.ts", "short").count()).toBeLessThan(2);
+	});
+
 	it("shows a changed file even if GitLab's comparison leaves it out", async () => {
 		await reviewedOnce();
 		gitlab.cutComparisonsTo(0);

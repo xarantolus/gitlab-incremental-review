@@ -24,6 +24,7 @@ export const file = (newPath: string, oldPath = newPath): ChangedFile => ({
 	oldPath: path(oldPath),
 	hash: FileHash.parse(Buffer.from(newPath).toString("hex")),
 	codeReviewId: CodeReviewId.parse(`id-${newPath}`),
+	changedLines: undefined,
 });
 
 export const review = (number: number): Review => ({

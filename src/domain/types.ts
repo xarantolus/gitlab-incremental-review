@@ -71,6 +71,8 @@ export type ChangedFile = Readonly<{
 	newPath: FilePath;
 	hash: FileHash;
 	codeReviewId: CodeReviewId;
+	/** Added plus removed; undefined if GitLab doesn't say. */
+	changedLines: number | undefined;
 }>;
 
 export type Review = Readonly<{

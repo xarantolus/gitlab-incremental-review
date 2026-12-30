@@ -4,6 +4,7 @@ import {
 	type FilePatch,
 	hasSameLines,
 	isSamePatch,
+	isShorter,
 	targetLineFinder,
 } from "../../src/domain/patches.ts";
 import { path } from "./support.ts";
@@ -116,3 +117,18 @@ it("knows the same lines in other surroundings", () => {
 		false,
 	);
 });
+
+it.each([
+	[2, 3, true],
+	[3, 3, false],
+	[4, 3, false],
+	// GitLab also says 0 when it left the lines out.
+	[0, 3, false],
+	[undefined, 3, false],
+	[2, undefined, false],
+])(
+	"a whole diff of %s lines against %s changed ones",
+	(whole, changes, shorter) => {
+		expect(isShorter(whole, changes)).toBe(shorter);
+	},
+);

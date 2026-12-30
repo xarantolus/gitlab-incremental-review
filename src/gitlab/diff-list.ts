@@ -36,6 +36,12 @@ export function addNote(element: HTMLElement, note: HTMLElement): void {
 	element.querySelector('[data-testid="rd-diff-file-header"]')?.after(note);
 }
 
+function parseHtml(html: string): DocumentFragment {
+	const template = document.createElement("template");
+	template.innerHTML = html;
+	return template.content;
+}
+
 /** Turns GitLab's HTML for one file into nodes. */
 export function parseDiffFile(
 	html: string,
@@ -44,9 +50,7 @@ export function parseDiffFile(
 		reviewId: string;
 	}>,
 ): Readonly<{ element: HTMLElement; nodes: DocumentFragment }> | undefined {
-	const template = document.createElement("template");
-	template.innerHTML = html;
-	const nodes = document.importNode(template.content, true);
+	const nodes = document.importNode(parseHtml(html), true);
 	const element = nodes.querySelector<HTMLElement>("diff-file");
 	if (!element || element.id !== options.file.hash) return undefined;
 	element.dataset.codeReviewId = options.reviewId;
@@ -91,11 +95,13 @@ function readRows(root: ParentNode): readonly Row[] {
 	});
 }
 
+/** The added and removed lines on display in a diff; none while GitLab keeps it collapsed. */
+export const linesIn = (root: ParentNode): readonly DiffLine[] =>
+	readRows(root).flatMap(({ lines }) => lines);
+
 /** The added and removed lines in GitLab's HTML for one file. */
 export function parseLines(html: string): readonly DiffLine[] {
-	const template = document.createElement("template");
-	template.innerHTML = html;
-	return readRows(template.content).flatMap(({ lines }) => lines);
+	return linesIn(parseHtml(html));
 }
 
 /**

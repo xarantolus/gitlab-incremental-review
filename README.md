@@ -5,6 +5,7 @@ GitLab Incremental Review is an unofficial browser extension for Chromium-based 
 ### Features
 
 - Only the changes since your last look, per file, even if you viewed each file at a different version
+- Never more to read than in GitLab: if a file's whole diff is shorter than the changes since your last look, you see that instead
 - Files without new changes are hidden, and dimmed in the file tree
 - Unchanged files with open threads stay visible, collapsed
 - Works with stacked merge requests: updating or merging the one below doesn't bring back files the author of this one left alone
