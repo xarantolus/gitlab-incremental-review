@@ -51,6 +51,10 @@ export const MrIid = z.coerce
 	.brand<"MrIid">();
 export type MrIid = z.infer<typeof MrIid>;
 
+/** Path of a merge request's page, including any relative URL root. */
+export const MrPath = z.string().check(z.minLength(1)).brand<"MrPath">();
+export type MrPath = z.infer<typeof MrPath>;
+
 export type MergeRequestRef = Readonly<{
 	instance: InstanceUrl;
 	user: UserId;

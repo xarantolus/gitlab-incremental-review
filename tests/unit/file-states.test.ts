@@ -230,7 +230,7 @@ describe("ticks made in GitLab before the extension was used", () => {
 						at(2, { a: "a2", b: "b1" }),
 						at(1, { a: "a1", b: "b1", old: "old1" }),
 					],
-					viewedIds: new Set(viewed),
+					viewedIds: new Set(viewed.map((id) => CodeReviewId.parse(id))),
 					logs: new Map(Object.entries(logs).map(([p, log]) => [path(p), log])),
 				}),
 			].map(([p, v]) => [p, v.number]),

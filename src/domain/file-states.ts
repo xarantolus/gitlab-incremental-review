@@ -8,6 +8,7 @@ import {
 import { lastReview } from "./progress.ts";
 import type {
 	ChangedFile,
+	CodeReviewId,
 	CommitSha,
 	DiffId,
 	FilePath,
@@ -165,7 +166,7 @@ export function versionsTickedInGitlab(input: {
 		version: Version;
 		files: readonly ChangedFile[];
 	}>[];
-	viewedIds: ReadonlySet<string>;
+	viewedIds: ReadonlySet<CodeReviewId>;
 	logs: ReviewLogs;
 }): ReadonlyMap<FilePath, Version> {
 	const ticked = new Map<FilePath, Version>();
@@ -186,9 +187,9 @@ export function versionsTickedInGitlab(input: {
  */
 export function ticksWeMissed(input: {
 	state: ReviewState;
-	viewedIds: ReadonlySet<string>;
+	viewedIds: ReadonlySet<CodeReviewId>;
 	/** Ids of the contents at the versions recorded for a file; undefined if one isn't known. */
-	recordedIds: (file: FileState) => ReadonlySet<string> | undefined;
+	recordedIds: (file: FileState) => ReadonlySet<CodeReviewId> | undefined;
 }): readonly FilePath[] {
 	return input.state.files.flatMap((s) => {
 		const id = s.file.codeReviewId;
@@ -201,9 +202,9 @@ export function ticksWeMissed(input: {
 /** GitLab's ticks as they should be after progress came from another browser. */
 export function ticksForGitlab(
 	state: ReviewState,
-	viewedIds: ReadonlySet<string>,
+	viewedIds: ReadonlySet<CodeReviewId>,
 	unticked: ReadonlySet<FilePath>,
-): ReadonlySet<string> {
+): ReadonlySet<CodeReviewId> {
 	const ids = new Set(viewedIds);
 	for (const s of state.files) {
 		if (s.kind === "unchanged") {

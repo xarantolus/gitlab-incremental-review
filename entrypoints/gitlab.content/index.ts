@@ -11,6 +11,7 @@ import {
 	isPartialView,
 	readDiffsApp,
 } from "../../src/gitlab/diffs-app.ts";
+import { DIFFS_APP, OLD_DIFFS } from "../../src/gitlab/hooks.ts";
 import {
 	changesUrl,
 	incrementalUrl,
@@ -23,6 +24,7 @@ import {
 	startIncrementalView,
 } from "../../src/incremental-view.ts";
 import { log } from "../../src/log.ts";
+import { setPageState } from "../../src/page-marks.ts";
 import { createReviewStore } from "../../src/storage/reviews.ts";
 import { createTickCheck } from "../../src/tick-check.ts";
 import { createBar } from "../../src/ui/bar.ts";
@@ -47,7 +49,7 @@ export default defineContentScript({
 	async main(ctx) {
 		if (!isMergeRequestUrl(currentUrl())) return;
 		const incremental = isIncrementalUrl(currentUrl());
-		if (incremental) document.documentElement.dataset.gir = "loading";
+		if (incremental) setPageState("loading");
 		await domReady();
 
 		const page = readPage(document, currentUrl());
@@ -55,7 +57,7 @@ export default defineContentScript({
 			log.info(
 				"Not used here: this page doesn't say which user or merge request it is for.",
 			);
-			delete document.documentElement.dataset.gir;
+			setPageState(undefined);
 			return;
 		}
 		log.info(
@@ -72,7 +74,7 @@ export default defineContentScript({
 			}),
 			ctx.signal,
 		);
-		if (!updateTabs() && document.querySelector("[data-rapid-diffs]")) {
+		if (!updateTabs() && document.querySelector(DIFFS_APP)) {
 			showToast(
 				"The Incremental changes tab could not be added, because GitLab's tabs have changed.",
 			);
@@ -100,10 +102,10 @@ export default defineContentScript({
 					signal: ctx.signal,
 				});
 			} else {
-				delete document.documentElement.dataset.gir;
+				setPageState(undefined);
 				const bar = createBar();
 				bar.show({ kind: "unsupported", changesUrl: changes });
-				document.querySelector("#diffs")?.before(bar.element);
+				document.querySelector(OLD_DIFFS)?.before(bar.element);
 			}
 		}
 

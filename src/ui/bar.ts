@@ -1,5 +1,6 @@
 import type { FilePath } from "../domain/types.ts";
 import { log } from "../log.ts";
+import { CLASS } from "../page-marks.ts";
 import { button, el, link, plural } from "./elements.ts";
 
 export type BarContent =
@@ -103,10 +104,10 @@ function describe(content: BarContent): (Node | string)[] {
 }
 
 export function createBar() {
-	const status = el("div", "gir-bar-status");
+	const status = el("div", CLASS.barStatus);
 	status.setAttribute("role", "status");
-	const notices = el("div", "gir-bar-notices");
-	const element = el("section", "gir-bar", status, notices);
+	const notices = el("div", CLASS.barNotices);
+	const element = el("section", CLASS.bar, status, notices);
 	element.setAttribute("aria-label", "Incremental changes");
 	const shown = new Set<string>();
 	return {
@@ -126,7 +127,7 @@ export function createBar() {
 			if (shown.has(text)) return;
 			shown.add(text);
 			log.warn(text);
-			const notice = el("p", "gir-notice", text, ...actions);
+			const notice = el("p", CLASS.notice, text, ...actions);
 			notice.setAttribute("role", "alert");
 			notices.append(notice);
 		},

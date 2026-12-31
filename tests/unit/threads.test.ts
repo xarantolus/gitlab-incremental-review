@@ -1,8 +1,11 @@
 import { expect, it } from "vitest";
 import { countOpenThreads } from "../../src/domain/threads.ts";
-import { file } from "./support.ts";
+import { file, path } from "./support.ts";
 
-const thread = (newPath: string, oldPath = newPath) => ({ newPath, oldPath });
+const thread = (newPath: string, oldPath = newPath) => ({
+	newPath: path(newPath),
+	oldPath: path(oldPath),
+});
 
 it("counts open threads per file, also when the file was renamed since", () => {
 	const kept = file("kept.ts");

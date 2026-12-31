@@ -13,6 +13,7 @@ import {
 } from "../domain/types.ts";
 import { log } from "../log.ts";
 import type { DiffsApp } from "./diffs-app.ts";
+import { URL_PARAM } from "./hooks.ts";
 
 const TIMEOUT_MS = 30_000;
 const PARALLEL_REQUESTS = 6;
@@ -41,7 +42,7 @@ const sleep = (ms: number, signal: AbortSignal) =>
 
 /** Which request it was, without the parts that name a file. */
 const nameOf = (url: URL) => {
-	const range = ["diff_id", "start_sha"].flatMap((name) => {
+	const range = [URL_PARAM.version, URL_PARAM.since].flatMap((name) => {
 		const value = url.searchParams.get(name);
 		return value ? [`${name}=${value.slice(0, 12)}`] : [];
 	});
@@ -129,8 +130,8 @@ type Range = Readonly<{ to: DiffId; since?: CommitSha }>;
 function rangeUrl(endpoint: string, { to, since }: Range): URL {
 	const url = new URL(endpoint, location.origin);
 	url.searchParams.delete("diff_head");
-	url.searchParams.set("diff_id", String(to));
-	if (since) url.searchParams.set("start_sha", since);
+	url.searchParams.set(URL_PARAM.version, String(to));
+	if (since) url.searchParams.set(URL_PARAM.since, since);
 	return url;
 }
 
@@ -176,9 +177,7 @@ const Discussion = z.object({
 		z.object({
 			resolvable: z._default(z.boolean(), false),
 			resolved: z._default(z.boolean(), false),
-			position: z.nullish(
-				z.object({ old_path: z.string(), new_path: z.string() }),
-			),
+			position: z.nullish(z.object({ old_path: FilePath, new_path: FilePath })),
 		}),
 	),
 });

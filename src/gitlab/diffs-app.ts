@@ -1,5 +1,12 @@
 import { z } from "zod/mini";
-import { CommitSha, DiffId, type Version } from "../domain/types.ts";
+import {
+	CodeReviewId,
+	CommitSha,
+	DiffId,
+	MrPath,
+	type Version,
+} from "../domain/types.ts";
+import { DIFFS_APP, URL_PARAM } from "./hooks.ts";
 
 const SourceVersion = z.object({
 	id: DiffId,
@@ -12,7 +19,7 @@ const SourceVersion = z.object({
 const AppData = z.object({
 	diff_files_endpoint: z.string(),
 	diff_file_endpoint: z.string(),
-	mr_path: z.string(),
+	mr_path: MrPath,
 	show_whitespace: z._default(z.boolean(), true),
 	versions: z.object({ source_versions: z.array(z.unknown()) }),
 });
@@ -20,7 +27,7 @@ const AppData = z.object({
 export type DiffsApp = Readonly<{
 	filesEndpoint: string;
 	fileEndpoint: string;
-	mrPath: string;
+	mrPath: MrPath;
 	showWhitespace: boolean;
 	/** Newest first. */
 	versions: readonly [Version, ...Version[]];
@@ -28,8 +35,7 @@ export type DiffsApp = Readonly<{
 
 /** Reads the settings GitLab's Changes page starts from. */
 export function readDiffsApp(doc: Document): DiffsApp | undefined {
-	const raw =
-		doc.querySelector<HTMLElement>("[data-rapid-diffs]")?.dataset.appData;
+	const raw = doc.querySelector<HTMLElement>(DIFFS_APP)?.dataset.appData;
 	if (!raw) return undefined;
 	const parsed = AppData.safeParse(JSON.parse(raw));
 	if (!parsed.success) return undefined;
@@ -63,7 +69,7 @@ export function displayedVersion(
 	const exact = app.versions.find((v) => v.headSha === headSha);
 	if (exact) return exact;
 	// GitLab may compare against a test merge with the target, whose head is no pushed version.
-	const isDefaultView = !["commit_id", "diff_id", "start_sha"].some((p) =>
+	const isDefaultView = !Object.values(URL_PARAM).some((p) =>
 		url.searchParams.has(p),
 	);
 	return isDefaultView ? app.versions[0] : undefined;
@@ -71,9 +77,9 @@ export function displayedVersion(
 
 /** Whether this page shows a single commit or a comparison of versions, not all of the changes. */
 export const isPartialView = (url: URL) =>
-	["commit_id", "start_sha"].some((p) => url.searchParams.has(p));
+	[URL_PARAM.commit, URL_PARAM.since].some((p) => url.searchParams.has(p));
 
-const StoredIds = z.array(z.string());
+const StoredIds = z.array(z.unknown());
 
 const storageKey = (app: DiffsApp) => `code-review-${app.mrPath}`;
 
@@ -81,12 +87,11 @@ const storageKey = (app: DiffsApp) => `code-review-${app.mrPath}`;
 export function gitlabViewedIds(
 	app: DiffsApp,
 	storage: Storage,
-): ReadonlySet<string> {
+): ReadonlySet<CodeReviewId> {
 	try {
 		const raw = storage.getItem(storageKey(app));
-		return new Set(
-			raw ? (StoredIds.safeParse(JSON.parse(raw)).data ?? []) : [],
-		);
+		const ids = StoredIds.safeParse(JSON.parse(raw ?? "[]")).data ?? [];
+		return new Set(ids.flatMap((id) => CodeReviewId.safeParse(id).data ?? []));
 	} catch {
 		return new Set();
 	}
@@ -96,7 +101,7 @@ export function gitlabViewedIds(
 export function setGitlabViewedIds(
 	app: DiffsApp,
 	storage: Storage,
-	ids: ReadonlySet<string>,
+	ids: ReadonlySet<CodeReviewId>,
 ): void {
 	storage.setItem(storageKey(app), JSON.stringify([...ids]));
 }

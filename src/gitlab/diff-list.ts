@@ -2,10 +2,25 @@ import { z } from "zod/mini";
 import type { DiffLine, FindTargetLines } from "../domain/patches.ts";
 import {
 	type ChangedFile,
+	type CodeReviewId,
 	CommitSha,
 	type FileHash,
 	FilePath,
 } from "../domain/types.ts";
+import { CLASS } from "../page-marks.ts";
+import {
+	ADDED_CELL,
+	ANY_VIEWED_CHECKBOX,
+	DIFF_FILE,
+	DIFFS_LIST,
+	FILE_HEADER,
+	HUNK_HEADER,
+	LINE_NUMBER,
+	NEW_POSITION_CELL,
+	REMOVED_CELL,
+	VIEWED_ATTRIBUTE,
+	VIEWED_CHECKBOX,
+} from "./hooks.ts";
 
 const FileData = z.object({
 	viewer: z._default(z.string(), ""),
@@ -23,17 +38,20 @@ function fileData(element: HTMLElement) {
 }
 
 export const diffList = (doc: Document) =>
-	doc.querySelector<HTMLElement>("[data-diffs-list]");
+	doc.querySelector<HTMLElement>(DIFFS_LIST);
+
+export const fileSelector = (hash: FileHash) => `${DIFF_FILE}[id="${hash}"]`;
+export const treeRowSelector = (hash: FileHash) => `[data-file-row="${hash}"]`;
 
 export const diffElement = (list: HTMLElement, hash: FileHash) =>
-	list.querySelector<HTMLElement>(`diff-file[id="${hash}"]`);
+	list.querySelector<HTMLElement>(fileSelector(hash));
 
 export const isParallel = (element: HTMLElement) =>
 	fileData(element)?.viewer.includes("parallel") ?? false;
 
 /** Puts a note under the file's header, where it stays visible while the file is collapsed. */
 export function addNote(element: HTMLElement, note: HTMLElement): void {
-	element.querySelector('[data-testid="rd-diff-file-header"]')?.after(note);
+	element.querySelector(FILE_HEADER)?.after(note);
 }
 
 function parseHtml(html: string): DocumentFragment {
@@ -47,11 +65,11 @@ export function parseDiffFile(
 	html: string,
 	options: Readonly<{
 		file: ChangedFile;
-		reviewId: string;
+		reviewId: CodeReviewId;
 	}>,
 ): Readonly<{ element: HTMLElement; nodes: DocumentFragment }> | undefined {
 	const nodes = document.importNode(parseHtml(html), true);
-	const element = nodes.querySelector<HTMLElement>("diff-file");
+	const element = nodes.querySelector(DIFF_FILE);
 	if (!element || element.id !== options.file.hash) return undefined;
 	element.dataset.codeReviewId = options.reviewId;
 	const data: unknown = JSON.parse(element.dataset.fileData ?? "{}");
@@ -68,28 +86,35 @@ type Row = Readonly<{ row: Element; lines: readonly DiffLine[] }>;
 function readRows(root: ParentNode): readonly Row[] {
 	const rows = [...root.querySelectorAll("tr")];
 	const numberIn = (row: Element, cell: string) => {
-		const found = row.querySelector<HTMLElement>(`${cell} [data-line-number]`);
+		const found = row.querySelector<HTMLElement>(`${cell} ${LINE_NUMBER}`);
 		return found ? Number(found.dataset.lineNumber) : undefined;
 	};
 	const textIn = (row: Element, cell: string) =>
 		row.querySelector(`${cell} pre`)?.textContent ?? "";
-	const newLineIn = (row: Element) => numberIn(row, '[data-position="new"]');
+	const newLineIn = (row: Element) => numberIn(row, NEW_POSITION_CELL);
 	let after = 0;
 	return rows.map((row, index) => {
-		if (row.matches("[data-hunk-header]")) {
+		if (row.matches(HUNK_HEADER)) {
 			const next = rows.slice(index + 1).find((r) => newLineIn(r));
 			after = next ? (newLineIn(next) ?? 1) - 1 : after;
 			return { row, lines: [] };
 		}
 		const lines: DiffLine[] = [];
-		const removed = '[data-change="removed"]';
-		const line = numberIn(row, removed);
+		const line = numberIn(row, REMOVED_CELL);
 		if (line !== undefined)
-			lines.push({ kind: "removed", line, after, text: textIn(row, removed) });
-		const added = '[data-change="added"]';
-		const newLine = numberIn(row, added);
+			lines.push({
+				kind: "removed",
+				line,
+				after,
+				text: textIn(row, REMOVED_CELL),
+			});
+		const newLine = numberIn(row, ADDED_CELL);
 		if (newLine !== undefined)
-			lines.push({ kind: "added", line: newLine, text: textIn(row, added) });
+			lines.push({
+				kind: "added",
+				line: newLine,
+				text: textIn(row, ADDED_CELL),
+			});
 		after = newLineIn(row) ?? after;
 		return { row, lines };
 	});
@@ -119,7 +144,7 @@ export function markTargetLines(
 	if (fromTarget.size === all.length) return undefined;
 	const sections: Row[][] = [[]];
 	for (const row of rows) {
-		if (row.row.matches("[data-hunk-header]")) sections.push([]);
+		if (row.row.matches(HUNK_HEADER)) sections.push([]);
 		sections.at(-1)?.push(row);
 	}
 	const onlyTarget = (lines: readonly DiffLine[]) =>
@@ -131,7 +156,7 @@ export function markTargetLines(
 			// Side by side, a row can hold two lines and is shown if one of them is the author's.
 			if (onlyTarget(lines)) count += lines.length;
 			else if (!whole) continue;
-			row.classList.add("gir-target-line");
+			row.classList.add(CLASS.targetLine);
 		}
 	}
 	return count;
@@ -145,8 +170,7 @@ export function observeAddedFiles(
 	if (!list) return undefined;
 	const isFile = (node: Node) =>
 		node instanceof HTMLElement &&
-		(node.localName === "diff-file" ||
-			node.querySelector("diff-file") !== null);
+		(node.localName === DIFF_FILE || node.querySelector(DIFF_FILE) !== null);
 	const observer = new MutationObserver((records) => {
 		if (records.some((record) => [...record.addedNodes].some(isFile)))
 			onAdded();
@@ -163,17 +187,13 @@ export function hasKnownFiles(
 	list: HTMLElement,
 	hashes: ReadonlySet<string>,
 ): boolean {
-	return [...list.querySelectorAll<HTMLElement>("diff-file")].some(
+	return [...list.querySelectorAll(DIFF_FILE)].some(
 		(element) =>
 			hashes.has(element.id) &&
 			fileData(element) !== undefined &&
-			element.querySelector("[data-viewed-checkbox]") !== null,
+			element.querySelector(VIEWED_CHECKBOX) !== null,
 	);
 }
-
-// Several marks, so that a click is still noticed when GitLab renames one of them.
-const VIEWED_CHECKBOX =
-	'[data-viewed-checkbox], [data-click="toggleViewed"], input[id^="code-review-"]';
 
 /** Runs for each click on a file's Viewed checkbox, before GitLab handles it. */
 export function onViewedClick(
@@ -183,9 +203,9 @@ export function onViewedClick(
 	window.addEventListener(
 		"click",
 		({ target }) => {
-			if (!(target instanceof Element) || !target.matches(VIEWED_CHECKBOX))
+			if (!(target instanceof Element) || !target.matches(ANY_VIEWED_CHECKBOX))
 				return;
-			const file = target.closest("diff-file");
+			const file = target.closest(DIFF_FILE);
 			if (file) onClick(file);
 		},
 		{ capture: true, signal },
@@ -212,11 +232,11 @@ export function observeViewed(
 		const toggled = new Map<HTMLElement, boolean>();
 		for (const { attributeName, target } of records) {
 			if (!(target instanceof HTMLElement)) continue;
-			const element = target.closest<HTMLElement>("diff-file");
+			const element = target.closest(DIFF_FILE);
 			if (!element) continue;
-			if (attributeName === "data-viewed") {
-				toggled.set(element, target.hasAttribute("data-viewed"));
-			} else if (target.matches("[data-viewed-checkbox]")) {
+			if (attributeName === VIEWED_ATTRIBUTE) {
+				toggled.set(element, target.hasAttribute(VIEWED_ATTRIBUTE));
+			} else if (target.matches(VIEWED_CHECKBOX)) {
 				starting.add(element);
 			}
 		}
@@ -234,7 +254,7 @@ export function observeViewed(
 	observer.observe(root, {
 		subtree: true,
 		attributes: true,
-		attributeFilter: ["data-viewed", "disabled"],
+		attributeFilter: [VIEWED_ATTRIBUTE, "disabled"],
 	});
 	return observer;
 }

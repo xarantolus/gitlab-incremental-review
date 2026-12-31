@@ -2,6 +2,7 @@ import {
 	InstanceUrl,
 	type MergeRequestRef,
 	MrIid,
+	MrPath,
 	ProjectId,
 	UserId,
 } from "../domain/types.ts";
@@ -12,8 +13,7 @@ const MR_PATH = /^(.*\/-\/merge_requests\/(\d+))(?:\/|$)/;
 
 export type MergeRequestPage = Readonly<{
 	ref: MergeRequestRef;
-	/** Path of the merge request, including any relative URL root. */
-	mrPath: string;
+	mrPath: MrPath;
 }>;
 
 export const isMergeRequestUrl = (url: URL) => MR_PATH.test(url.pathname);
@@ -46,7 +46,8 @@ export function readPage(
 	doc: Document,
 	url: URL,
 ): MergeRequestPage | undefined {
-	const [, mrPath, iid] = MR_PATH.exec(url.pathname) ?? [];
+	const [, path, iid] = MR_PATH.exec(url.pathname) ?? [];
+	const mrPath = MrPath.safeParse(path).data;
 	if (!mrPath) return undefined;
 	const root = gonValue(doc, "relative_url_root");
 	const instance = InstanceUrl.safeParse(

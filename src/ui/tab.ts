@@ -1,9 +1,8 @@
+import { CHANGES_LINK, MR_TABS, TAB_BAR_PARENTS } from "../gitlab/hooks.ts";
+import { CLASS } from "../page-marks.ts";
 import { el } from "./elements.ts";
 
 type TabOptions = Readonly<{ href: string; active: boolean }>;
-
-const CHANGES_LINK =
-	'.merge-request-tabs a[data-action="diffs"], .merge-request-tabs .diffs-tab a';
 
 /**
  * Keeps our tab next to each Changes tab. Some GitLab versions have a second tab bar that is added
@@ -24,11 +23,9 @@ export function keepTabs(
 		observe();
 	});
 	const observe = () => {
-		const added = document.querySelectorAll(
-			".merge-request, #js-merge-sticky-header",
-		);
+		const added = document.querySelectorAll(TAB_BAR_PARENTS);
 		for (const parent of added) observer.observe(parent, { childList: true });
-		for (const tabs of document.querySelectorAll(".merge-request-tabs"))
+		for (const tabs of document.querySelectorAll(MR_TABS))
 			observer.observe(tabs, {
 				subtree: true,
 				childList: true,
@@ -43,14 +40,12 @@ export function keepTabs(
 function showTab(changesLink: HTMLAnchorElement, options: TabOptions): void {
 	const changes = changesLink.closest("li");
 	if (!changes) return;
-	let tab = changes.parentElement?.querySelector<HTMLElement>(".gir-tab");
+	let tab = changes.parentElement?.querySelector<HTMLElement>(`.${CLASS.tab}`);
 	if (!tab) {
+		const ours = el("a", "", "Incremental changes");
 		// GitLab's own classes, because its two tab bars space their links differently.
-		tab = el(
-			"li",
-			"gir-tab",
-			el("a", changesLink.className, "Incremental changes"),
-		);
+		ours.className = changesLink.className;
+		tab = el("li", CLASS.tab, ours);
 		changes.after(tab);
 	}
 	const anchor = tab.querySelector("a");

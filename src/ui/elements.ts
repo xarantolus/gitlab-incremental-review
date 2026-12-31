@@ -1,8 +1,12 @@
+import { CLASS, type OurClass } from "../page-marks.ts";
+
 type Child = Node | string;
+
+type GitlabClass = "gl-button btn btn-default btn-sm" | "gl-link";
 
 export function el<K extends keyof HTMLElementTagNameMap>(
 	tag: K,
-	className: string,
+	className: OurClass | GitlabClass | "",
 	...children: Child[]
 ): HTMLElementTagNameMap[K] {
 	const element = document.createElement(tag);
@@ -20,7 +24,7 @@ export function button(label: string, onClick: () => void): HTMLButtonElement {
 
 /** A short mark, with the explanation on hover. */
 export function label(text: string, explanation: string): HTMLElement {
-	const element = el("span", "gir-label", text);
+	const element = el("span", CLASS.label, text);
 	element.title = explanation;
 	return element;
 }

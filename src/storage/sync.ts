@@ -2,6 +2,7 @@ import { browser } from "wxt/browser";
 import { z } from "zod/mini";
 import type { FileProgress, Progress } from "../domain/progress.ts";
 import { CommitSha, DiffId, FilePath } from "../domain/types.ts";
+import { type MrKey, mrKeyOfSynced, syncedKey } from "./keys.ts";
 
 /** The browser's limits are 8,192 bytes per item, 102,400 bytes and 512 items in total. */
 const PART_LENGTH = 7500;
@@ -45,13 +46,6 @@ export type SyncedProgress =
 	/** Its parts don't belong together, because not all of them have arrived. */
 	| Readonly<{ kind: "incomplete" }>
 	| Readonly<{ kind: "ready"; progress: Progress }>;
-
-const PREFIX = "mr|";
-const prefixOf = (mrKey: string) => `${PREFIX}${mrKey}|`;
-
-/** The merge request a synced item belongs to. */
-export const mrKeyOfSynced = (key: string): string | undefined =>
-	/^mr\|(.+)\|\d+$/.exec(key)?.[1];
 
 const pipe = (bytes: BlobPart, through: GenericTransformStream) =>
 	new Response(new Blob([bytes]).stream().pipeThrough(through));
@@ -127,16 +121,17 @@ async function unpack(data: string): Promise<Progress | undefined> {
 	}
 }
 
-export async function readSynced(mrKey: string): Promise<SyncedProgress> {
-	const prefix = prefixOf(mrKey);
+export async function readSynced(mrKey: MrKey): Promise<SyncedProgress> {
 	const all = await browser.storage.sync.get(null);
-	if (!(`${prefix}0` in all)) return { kind: "none" };
-	const first = Part.safeParse(all[`${prefix}0`]).data;
+	const firstKey = syncedKey(mrKey, 0);
+	if (!(firstKey in all)) return { kind: "none" };
+	const first = Part.safeParse(all[firstKey]).data;
 	if (!first) return { kind: "unreadable" };
 	let data = "";
 	for (let i = 0; i < first.parts; i++) {
-		if (!(`${prefix}${i}` in all)) return { kind: "incomplete" };
-		const part = Part.safeParse(all[`${prefix}${i}`]).data;
+		const key = syncedKey(mrKey, i);
+		if (!(key in all)) return { kind: "incomplete" };
+		const part = Part.safeParse(all[key]).data;
 		if (!part) return { kind: "unreadable" };
 		if (part.at !== first.at || part.id !== first.id)
 			return { kind: "incomplete" };
@@ -157,17 +152,16 @@ const lengthOf = (items: Readonly<Record<string, unknown>>) =>
  * have to be dropped itself.
  */
 export async function writeSynced(
-	mrKey: string,
+	mrKey: MrKey,
 	progress: Progress,
 ): Promise<boolean> {
-	const prefix = prefixOf(mrKey);
 	const at = Math.max(0, ...[...progress.values()].map((f) => f.time));
 	const id = crypto.randomUUID().slice(0, 8);
 	const data = await pack(progress);
 	const parts = Math.ceil(data.length / PART_LENGTH);
 	const items = Object.fromEntries(
 		Array.from({ length: parts }, (_, i): [string, Part] => [
-			`${prefix}${i}`,
+			syncedKey(mrKey, i),
 			{
 				v: 2,
 				at,

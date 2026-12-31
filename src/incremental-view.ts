@@ -11,17 +11,20 @@ import {
 } from "./domain/file-states.ts";
 import { isShorter, type Patches } from "./domain/patches.ts";
 import { countOpenThreads } from "./domain/threads.ts";
-import type {
-	ChangedFile,
-	DiffId,
-	FileHash,
-	FilePath,
-	Version,
+import {
+	type ChangedFile,
+	CodeReviewId,
+	type CommitSha,
+	type DiffId,
+	type FileHash,
+	type FilePath,
+	type Version,
 } from "./domain/types.ts";
 import {
 	addNote,
 	diffElement,
 	diffList,
+	fileSelector,
 	hasKnownFiles,
 	isParallel,
 	linesIn,
@@ -29,12 +32,14 @@ import {
 	observeAddedFiles,
 	parseDiffFile,
 	parseLines,
+	treeRowSelector,
 } from "./gitlab/diff-list.ts";
 import {
 	type DiffsApp,
 	gitlabViewedIds,
 	setGitlabViewedIds,
 } from "./gitlab/diffs-app.ts";
+import { DIFF_FILE } from "./gitlab/hooks.ts";
 import type { MergeRequestPage } from "./gitlab/page.ts";
 import {
 	fetchChangedFiles,
@@ -45,6 +50,7 @@ import {
 	RequestError,
 } from "./gitlab/requests.ts";
 import { log } from "./log.ts";
+import { CLASS, SHOW_TARGET_ATTRIBUTE, setPageState } from "./page-marks.ts";
 import type { ReviewStore } from "./storage/reviews.ts";
 import { createBar } from "./ui/bar.ts";
 import { button, el, label, link, plural } from "./ui/elements.ts";
@@ -67,7 +73,7 @@ const messageOf = (error: unknown) =>
 
 export type IncrementalView = Readonly<{
 	/** Keeps a file in place although it was just ticked here. */
-	keepInPlace(path: string): void;
+	keepInPlace(path: FilePath): void;
 }>;
 
 /** Turns GitLab's Changes page into the incremental one. */
@@ -82,14 +88,14 @@ export function startIncrementalView(options: {
 	const latest = app.versions[0];
 	const bar = createBar();
 	const hiding = el("style", "");
-	const kept = new Set<string>();
+	const kept = new Set<FilePath>();
 	const failed = new Map<FileHash, HTMLElement>();
-	const changesSince = new Map<Version["headSha"], readonly ChangedFile[]>();
-	const filesAt = new Map<Version["headSha"], readonly ChangedFile[]>();
+	const changesSince = new Map<CommitSha, readonly ChangedFile[]>();
+	const filesAt = new Map<CommitSha, readonly ChangedFile[]>();
 	const findings = new Map<string, Finding>();
 	const patches = new Map<DiffId, Patches>();
 	/** Ticks taken out of GitLab's storage, which it still shows until the page is opened again. */
-	let removedIds: ReadonlySet<string> = new Set();
+	let removedIds: ReadonlySet<CodeReviewId> = new Set();
 	let isFirstLook = true;
 	let files: readonly ChangedFile[] | undefined;
 	let state: ReviewState | undefined;
@@ -123,7 +129,7 @@ export function startIncrementalView(options: {
 	): HTMLElement => {
 		const note = el(
 			"div",
-			"gir-file-note",
+			CLASS.fileNote,
 			label(
 				`Since ${describeVersion(s.since)}`,
 				"Only what changed since you last viewed this file",
@@ -135,7 +141,7 @@ export function startIncrementalView(options: {
 				toggle.setAttribute("aria-label", `${action} target branch lines`);
 			};
 			const toggle = button("", () => {
-				const shown = element.toggleAttribute("data-gir-show-target");
+				const shown = element.toggleAttribute(SHOW_TARGET_ATTRIBUTE);
 				name(shown ? "Hide" : "Show");
 			});
 			name("Show");
@@ -169,7 +175,7 @@ export function startIncrementalView(options: {
 	const loadShorterDiff = async (
 		s: Extract<FileState, { kind: "changed" }>,
 		changes: number | undefined,
-		options: { parallel: boolean; reviewId: string },
+		options: { parallel: boolean; reviewId: CodeReviewId },
 	) => {
 		if (!isShorter(s.file.changedLines, changes)) return undefined;
 		const { parallel, reviewId } = options;
@@ -186,7 +192,7 @@ export function startIncrementalView(options: {
 			parsed.element,
 			el(
 				"div",
-				"gir-file-note",
+				CLASS.fileNote,
 				label(
 					"Full diff",
 					`Shorter than the changes since ${describeVersion(s.since)}`,
@@ -219,7 +225,9 @@ export function startIncrementalView(options: {
 			// A file can return to content that was ticked in GitLab long ago. It still needs a look.
 			const reviewId =
 				s.kind === "changed" && viewedIds.has(s.file.codeReviewId)
-					? `${s.file.codeReviewId}-${s.since.headSha.slice(0, 8)}`
+					? CodeReviewId.parse(
+							`${s.file.codeReviewId}-${s.since.headSha.slice(0, 8)}`,
+						)
 					: s.file.codeReviewId;
 			let parsed = parseDiffFile(html, { file: s.file, reviewId });
 			if (!parsed)
@@ -241,7 +249,7 @@ export function startIncrementalView(options: {
 			if (signal.aborted || !element.isConnected) return;
 			const box = el(
 				"div",
-				"gir-file-failed",
+				CLASS.fileFailed,
 				el("strong", "", s.file.newPath),
 				`could not be loaded. ${messageOf(error)}`,
 				button("Retry", () => void loadDiff(s, element)),
@@ -254,23 +262,22 @@ export function startIncrementalView(options: {
 	};
 
 	const showThreadNote = (s: FileState, element: HTMLElement) => {
-		const present = element.querySelector(".gir-thread-note");
+		const present = element.querySelector(`.${CLASS.threadNote}`);
 		if (!needsAnswer(s)) {
 			present?.remove();
 			return;
 		}
 		if (present) return;
 		const count = openThreads.get(s.file.hash) ?? 0;
-		addNote(
-			element,
-			el(
-				"div",
-				"gir-file-note gir-thread-note",
-				label("Unchanged", "No changes since you last viewed this file"),
-				// GitLab leaves threads on lines that are gone out of the diff, but never out of Overview.
-				link(plural(count, "open thread"), page.mrPath),
-			),
+		const note = el(
+			"div",
+			CLASS.fileNote,
+			label("Unchanged", "No changes since you last viewed this file"),
+			// GitLab leaves threads on lines that are gone out of the diff, but never out of Overview.
+			link(plural(count, "open thread"), page.mrPath),
 		);
+		note.classList.add(CLASS.threadNote);
+		addNote(element, note);
 	};
 
 	const applyToPage = () => {
@@ -280,8 +287,8 @@ export function startIncrementalView(options: {
 			hidden.map(({ file }) => selector(file.hash)).join(",");
 		// GitLab gives each row of its file tree a fixed position, so removing rows would leave gaps.
 		const rule = hidden.length
-			? `${each((hash) => `diff-file[id="${hash}"]`)}{display:none !important}
-${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
+			? `${each(fileSelector)}{display:none !important}
+${each(treeRowSelector)}{opacity:0.4;pointer-events:none}`
 			: "";
 		if (hiding.textContent !== rule) hiding.textContent = rule;
 
@@ -379,7 +386,7 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 			return log.map((review) => review.headSha);
 		};
 		const needed = new Set(inQuestion.flatMap(recordedShas));
-		const idsAt = new Map<Version["headSha"], readonly string[]>();
+		const idsAt = new Map<CommitSha, readonly CodeReviewId[]>();
 		try {
 			await Promise.all(
 				app.versions
@@ -437,7 +444,7 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 	const checkPage = (final: boolean) => {
 		const container = list();
 		if (!state?.files.length || !container) return;
-		if (!final && !container.querySelector("diff-file")) return;
+		if (!final && !container.querySelector(DIFF_FILE)) return;
 		const hashes = new Set(state.files.map((s) => s.file.hash));
 		const unknown = !hasKnownFiles(container, hashes);
 		if (unknown === unknownPage) return;
@@ -598,7 +605,7 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 			}
 			await updateGitlabTicks();
 			isFirstLook = false;
-			document.documentElement.dataset.gir = "ready";
+			setPageState("ready");
 		})()
 			.catch((error: unknown) => {
 				if (signal.aborted) return;
@@ -608,7 +615,7 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 					);
 					return;
 				}
-				document.documentElement.dataset.gir = "failed";
+				setPageState("failed");
 				bar.show({
 					kind: "failed",
 					message: messageOf(error),
@@ -623,7 +630,7 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 	};
 
 	const start = () => {
-		document.documentElement.dataset.gir = "loading";
+		setPageState("loading");
 		bar.show({ kind: "loading" });
 		void refresh();
 	};
@@ -659,7 +666,7 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 		unsubscribe();
 		hiding.remove();
 		bar.element.remove();
-		delete document.documentElement.dataset.gir;
+		setPageState(undefined);
 	});
 	start();
 

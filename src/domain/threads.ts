@@ -1,7 +1,7 @@
-import type { ChangedFile, FileHash } from "./types.ts";
+import type { ChangedFile, FileHash, FilePath } from "./types.ts";
 
 /** An unresolved review thread, with the paths its file had when GitLab last placed it. */
-export type OpenThread = Readonly<{ oldPath: string; newPath: string }>;
+export type OpenThread = Readonly<{ oldPath: FilePath; newPath: FilePath }>;
 
 export function countOpenThreads(
 	files: readonly ChangedFile[],
