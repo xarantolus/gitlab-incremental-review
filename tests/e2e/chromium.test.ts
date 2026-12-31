@@ -253,7 +253,9 @@ describe("incremental changes", { timeout: 40_000 }, () => {
 		await summary(page).getByText("3 files not viewed yet").waitFor();
 		await receive(first);
 		await summary(page).getByText("1 file not viewed yet").waitFor();
-		expect(messages.join("\n")).toContain("took over 2 viewed files");
+		expect(messages.join("\n")).toContain(
+			"took over progress from another browser (files: 2)",
+		);
 		// GitLab writes back the ticks it knew when the page opened.
 		const second = await uploadedAfter(() => tick(page, "c.ts"));
 		await summary(page).getByText("Nothing changed").waitFor();
@@ -282,6 +284,39 @@ describe("incremental changes", { timeout: 40_000 }, () => {
 		await file(page, "c.ts").waitFor();
 		expect(await viewedInChanges(page, "a.ts")).toBe(false);
 		expect(await viewedInChanges(page, "b.ts")).toBe(true);
+	});
+
+	it("keeps GitLab's own ticks when another browser's progress arrives", async () => {
+		const inWorker = async (code: string): Promise<unknown> => {
+			const worker =
+				context.serviceWorkers()[0] ??
+				(await context.waitForEvent("serviceworker"));
+			return worker.evaluate(code);
+		};
+		const syncedFiles = async () =>
+			Object.keys(Object(await inWorker("chrome.storage.sync.get(null)")));
+		gitlab.push({ "a.ts": "a1", "b.ts": "b1", "c.ts": "c1" });
+		let page = await context.newPage();
+		await page.goto(gitlab.changesUrl);
+		await tick(page, "c.ts");
+		await expect.poll(syncedFiles).toHaveLength(1);
+		const other = await inWorker("chrome.storage.sync.get(null)");
+		await context.close();
+
+		profile = await newProfile();
+		await launch();
+		page = await context.newPage();
+		await page.goto(gitlab.changesUrl);
+		await tick(page, "a.ts");
+		await tick(page, "b.ts");
+		await expect.poll(syncedFiles).toHaveLength(1);
+		await inWorker(`chrome.storage.sync.set(${JSON.stringify(other)})`);
+		await reload(page);
+		await summary(page).getByText("Nothing changed").waitFor();
+		await page.goto(gitlab.changesUrl);
+		await file(page, "c.ts").waitFor();
+		for (const name of ["a.ts", "b.ts", "c.ts"])
+			expect(await viewedInChanges(page, name)).toBe(true);
 	});
 
 	it("doesn't ask again about files ticked commit by commit", async () => {

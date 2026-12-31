@@ -8,7 +8,7 @@ import {
 	UserId,
 } from "../../src/domain/types.ts";
 import { createReviewStore } from "../../src/storage/reviews.ts";
-import { path, review } from "./support.ts";
+import { path, review, version } from "./support.ts";
 
 const mr = (instance = "https://gitlab.example.com"): MergeRequestRef => ({
 	instance: InstanceUrl.parse(instance),
@@ -33,16 +33,16 @@ describe.each([
 	});
 
 	it("is there again in a new tab", async () => {
-		await createReviewStore(mr()).markViewed(a, review(1));
-		await createReviewStore(mr()).markViewed(a, review(2));
+		await createReviewStore(mr()).markViewed(a, version(1));
+		await createReviewStore(mr()).markViewed(a, version(2));
 		const { logs } = await createReviewStore(mr()).load();
 		expect(logs.get(a)?.map((r) => r.diffId)).toEqual([1, 2]);
 	});
 
 	it("returns to the previous review when the tick is taken back", async () => {
 		const store = createReviewStore(mr());
-		await store.markViewed(a, review(1));
-		await store.markViewed(a, review(2));
+		await store.markViewed(a, version(1));
+		await store.markViewed(a, version(2));
 		await store.undoViewed(a, review(2).diffId);
 		expect((await store.load()).logs.get(a)?.map((r) => r.diffId)).toEqual([1]);
 		await store.undoViewed(a, review(2).diffId);
@@ -51,8 +51,8 @@ describe.each([
 
 	it("isn't moved back from the page of an older version", async () => {
 		const store = createReviewStore(mr());
-		await store.markViewed(a, review(3));
-		await store.markViewed(a, review(1));
+		await store.markViewed(a, version(3));
+		await store.markViewed(a, version(1));
 		await store.undoViewed(a, review(1).diffId);
 		expect((await store.load()).logs.get(a)?.map((r) => r.diffId)).toEqual([3]);
 	});
@@ -60,15 +60,15 @@ describe.each([
 	it("ends up as last clicked after quick ticking and unticking", async () => {
 		const store = createReviewStore(mr());
 		await Promise.all([
-			store.markViewed(a, review(1)),
+			store.markViewed(a, version(1)),
 			store.undoViewed(a, review(1).diffId),
-			store.markViewed(a, review(2)),
+			store.markViewed(a, version(2)),
 		]);
 		expect((await store.load()).logs.get(a)?.map((r) => r.diffId)).toEqual([2]);
 	});
 
 	it("keeps the same ids on two instances apart", async () => {
-		await createReviewStore(mr()).markViewed(a, review(1));
+		await createReviewStore(mr()).markViewed(a, version(1));
 		for (const other of [
 			"https://gitlab.com",
 			"https://gitlab.example.com/gitlab",
@@ -82,7 +82,7 @@ describe.each([
 		await fakeBrowser.storage.local.set({ [recordKey]: broken });
 		const store = createReviewStore(mr());
 		expect((await store.load()).unreadable).toEqual([a]);
-		await expect(store.markViewed(a, review(1))).rejects.toThrow("Unreadable");
+		await expect(store.markViewed(a, version(1))).rejects.toThrow("Unreadable");
 		await expect(store.undoViewed(a, review(1).diffId)).rejects.toThrow(
 			"Unreadable",
 		);
@@ -94,9 +94,9 @@ describe.each([
 	it("tells other tabs about changes to this merge request only", async () => {
 		const changed = vi.fn();
 		createReviewStore(mr()).subscribe(changed);
-		await createReviewStore(mr("https://gitlab.com")).markViewed(a, review(1));
+		await createReviewStore(mr("https://gitlab.com")).markViewed(a, version(1));
 		expect(changed).not.toHaveBeenCalled();
-		await createReviewStore(mr()).markViewed(a, review(1));
+		await createReviewStore(mr()).markViewed(a, version(1));
 		expect(changed).toHaveBeenCalledOnce();
 	});
 });

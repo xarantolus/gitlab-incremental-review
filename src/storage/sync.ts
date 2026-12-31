@@ -1,6 +1,6 @@
 import { browser } from "wxt/browser";
 import { z } from "zod/mini";
-import type { SharedProgress } from "../domain/shared-progress.ts";
+import type { FileProgress, Progress } from "../domain/progress.ts";
 import { CommitSha, DiffId, FilePath } from "../domain/types.ts";
 
 /** The browser's limits are 8,192 bytes per item, 102,400 bytes and 512 items in total. */
@@ -9,36 +9,42 @@ const MAX_LENGTH = 100_000;
 const MAX_ITEMS = 500;
 
 const Part = z.strictObject({
-	v: z.literal(1),
+	v: z.literal([1, 2]),
 	/** When the user last ticked or unticked a file of this merge request. */
 	at: z.int(),
 	parts: z.int().check(z.positive()),
+	/** The same for all parts that were written together. */
+	id: z.optional(z.string()),
 	data: z.string(),
-	/** Set while it only holds progress from before there was sync. */
+	/** Only in version 1. */
 	untouched: z.optional(z.literal(true)),
 });
 type Part = z.infer<typeof Part>;
 
-const Progress = z.array(
-	z.strictObject({
-		headSha: CommitSha,
-		diffId: DiffId,
-		files: z.array(FilePath),
-	}),
+const Version = { headSha: CommitSha, diffId: DiffId };
+const Time = z.int().check(z.nonnegative());
+
+/** Written until 0.1.11. It knows neither when a file was ticked nor what was unticked. */
+const DataV1 = z.array(
+	z.strictObject({ ...Version, files: z.array(FilePath) }),
 );
+const DataV2 = z.strictObject({
+	viewed: z.array(
+		z.strictObject({
+			...Version,
+			files: z.array(z.tuple([FilePath, Time])),
+		}),
+	),
+	unticked: z.array(z.tuple([FilePath, Time])),
+});
 
 export type SyncedProgress =
 	| Readonly<{ kind: "none" }>
-	/** Written by a newer version of the extension, or damaged. It is left untouched. */
+	/** Written by a newer version of the extension. It is left untouched. */
 	| Readonly<{ kind: "unreadable" }>
-	/** Its parts belong to different states, because not all of them have arrived. */
-	| Readonly<{ kind: "incomplete"; at: number }>
-	| Readonly<{
-			kind: "ready";
-			at: number;
-			untouched: boolean;
-			progress: SharedProgress;
-	  }>;
+	/** Its parts don't belong together, because not all of them have arrived. */
+	| Readonly<{ kind: "incomplete" }>
+	| Readonly<{ kind: "ready"; progress: Progress }>;
 
 const PREFIX = "mr|";
 const prefixOf = (mrKey: string) => `${PREFIX}${mrKey}|`;
@@ -50,9 +56,23 @@ export const mrKeyOfSynced = (key: string): string | undefined =>
 const pipe = (bytes: BlobPart, through: GenericTransformStream) =>
 	new Response(new Blob([bytes]).stream().pipeThrough(through));
 
-async function pack(progress: SharedProgress): Promise<string> {
+async function pack(progress: Progress): Promise<string> {
+	const viewed = new Map<string, z.infer<typeof DataV2>["viewed"][number]>();
+	const unticked: [FilePath, number][] = [];
+	for (const [path, { time, unticked: isUnticked, version }] of progress) {
+		if (isUnticked) unticked.push([path, time]);
+		if (!version) continue;
+		const key = `${version.diffId} ${version.headSha}`;
+		const group = viewed.get(key) ?? { ...version, files: [] };
+		group.files.push([path, time]);
+		viewed.set(key, group);
+	}
+	const data: z.infer<typeof DataV2> = {
+		viewed: [...viewed.values()],
+		unticked,
+	};
 	const packed = await pipe(
-		JSON.stringify(progress),
+		JSON.stringify(data),
 		new CompressionStream("deflate-raw"),
 	).arrayBuffer();
 	return btoa(
@@ -60,14 +80,48 @@ async function pack(progress: SharedProgress): Promise<string> {
 	);
 }
 
-async function unpack(data: string): Promise<SharedProgress | undefined> {
+function parseData(json: unknown): Progress | undefined {
+	const old = DataV1.safeParse(json).data;
+	const data = old
+		? {
+				viewed: old.map(({ files, ...version }) => ({
+					...version,
+					files: files.map((path) => [path, 0] as const),
+				})),
+				unticked: [],
+			}
+		: DataV2.safeParse(json).data;
+	const unticked = new Set(data?.unticked.map(([path]) => path));
+	return (
+		data &&
+		new Map<FilePath, FileProgress>([
+			...data.unticked.map(
+				([path, time]) =>
+					[path, { time, unticked: true, version: undefined }] as const,
+			),
+			...data.viewed.flatMap(({ headSha, diffId, files }) =>
+				files.map(
+					([path, time]) =>
+						[
+							path,
+							{
+								time,
+								unticked: unticked.has(path),
+								version: { headSha, diffId },
+							},
+						] as const,
+				),
+			),
+		])
+	);
+}
+
+async function unpack(data: string): Promise<Progress | undefined> {
 	try {
 		const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
-		const json: unknown = await pipe(
-			bytes,
-			new DecompressionStream("deflate-raw"),
-		).json();
-		return Progress.safeParse(json).data;
+		return parseData(
+			await pipe(bytes, new DecompressionStream("deflate-raw")).json(),
+		);
 	} catch {
 		return undefined;
 	}
@@ -79,19 +133,17 @@ export async function readSynced(mrKey: string): Promise<SyncedProgress> {
 	if (!(`${prefix}0` in all)) return { kind: "none" };
 	const first = Part.safeParse(all[`${prefix}0`]).data;
 	if (!first) return { kind: "unreadable" };
-	const { at, parts } = first;
 	let data = "";
-	for (let i = 0; i < parts; i++) {
-		if (!(`${prefix}${i}` in all)) return { kind: "incomplete", at };
+	for (let i = 0; i < first.parts; i++) {
+		if (!(`${prefix}${i}` in all)) return { kind: "incomplete" };
 		const part = Part.safeParse(all[`${prefix}${i}`]).data;
 		if (!part) return { kind: "unreadable" };
-		if (part.at !== at) return { kind: "incomplete", at };
+		if (part.at !== first.at || part.id !== first.id)
+			return { kind: "incomplete" };
 		data += part.data;
 	}
 	const progress = await unpack(data);
-	return progress
-		? { kind: "ready", at, untouched: first.untouched ?? false, progress }
-		: { kind: "unreadable" };
+	return progress ? { kind: "ready", progress } : { kind: "incomplete" };
 }
 
 const lengthOf = (items: Readonly<Record<string, unknown>>) =>
@@ -106,20 +158,21 @@ const lengthOf = (items: Readonly<Record<string, unknown>>) =>
  */
 export async function writeSynced(
 	mrKey: string,
-	{ at, untouched }: Readonly<{ at: number; untouched: boolean }>,
-	progress: SharedProgress,
+	progress: Progress,
 ): Promise<boolean> {
 	const prefix = prefixOf(mrKey);
+	const at = Math.max(0, ...[...progress.values()].map((f) => f.time));
+	const id = crypto.randomUUID().slice(0, 8);
 	const data = await pack(progress);
 	const parts = Math.ceil(data.length / PART_LENGTH);
 	const items = Object.fromEntries(
 		Array.from({ length: parts }, (_, i): [string, Part] => [
 			`${prefix}${i}`,
 			{
-				v: 1,
+				v: 2,
 				at,
 				parts,
-				...(untouched ? { untouched } : {}),
+				id,
 				data: data.slice(i * PART_LENGTH, (i + 1) * PART_LENGTH),
 			},
 		]),

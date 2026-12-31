@@ -5,6 +5,7 @@ import {
 	type Patches,
 	targetLineFinder,
 } from "./patches.ts";
+import { lastReview } from "./progress.ts";
 import type {
 	ChangedFile,
 	CommitSha,
@@ -53,8 +54,6 @@ export type Finding = "unchanged" | "changed-by-target" | "changed";
 export type Findings = ReadonlyMap<string, Finding>;
 export const findingKey = (path: FilePath, since: CommitSha) =>
 	`${since} ${path}`;
-
-const lastReview = (log: ReviewLog) => log[log.length - 1] ?? log[0];
 
 /** The older versions whose changes must be known before `reviewState` can decide. */
 export function versionsToCompare(
@@ -203,13 +202,15 @@ export function ticksWeMissed(input: {
 export function ticksForGitlab(
 	state: ReviewState,
 	viewedIds: ReadonlySet<string>,
-	outdated: "added" | "replaced",
+	unticked: ReadonlySet<FilePath>,
 ): ReadonlySet<string> {
 	const ids = new Set(viewedIds);
 	for (const s of state.files) {
-		if (s.kind === "unchanged" && !s.onlyByTarget) ids.add(s.file.codeReviewId);
-		else if (s.kind !== "unchanged" && outdated === "replaced")
+		if (s.kind === "unchanged") {
+			if (!s.onlyByTarget) ids.add(s.file.codeReviewId);
+		} else if (unticked.has(s.file.newPath)) {
 			ids.delete(s.file.codeReviewId);
+		}
 	}
 	return ids;
 }

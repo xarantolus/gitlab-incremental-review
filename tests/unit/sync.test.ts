@@ -1,3 +1,4 @@
+import { deflateRawSync } from "node:zlib";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { fakeBrowser } from "wxt/testing/fake-browser";
 import {
@@ -11,7 +12,7 @@ import {
 	shareExistingProgress,
 	startUploading,
 } from "../../src/storage/reviews.ts";
-import { path, review } from "./support.ts";
+import { path, review, version } from "./support.ts";
 
 const mr = (iid = 3) => ({
 	instance: InstanceUrl.parse("https://gitlab.example.com"),
@@ -25,6 +26,12 @@ const [a, b, c] = [path("src/a.ts"), path("src/b.ts"), path("src/ü|c.ts")];
 let time: number;
 const at = (value: number) => {
 	time = value;
+};
+const untick = async (file: typeof a, number: number) => {
+	const store = createReviewStore(mr());
+	await store.download();
+	await store.undoViewed(file, version(number).id);
+	await settle();
 };
 const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
 
@@ -48,13 +55,10 @@ const viewed = async (iid = 3) => {
 		[...logs].map(([p, log]) => [p, log.map((r) => Number(r.diffId))]),
 	);
 };
-const markViewed = async (file: typeof a, version: number, iid = 3) => {
+const markViewed = async (file: typeof a, number: number, iid = 3) => {
 	const store = createReviewStore(mr(iid));
 	await store.download();
-	await store.markViewed(file, {
-		...review(version),
-		viewedAt: new Date(time).toISOString(),
-	});
+	await store.markViewed(file, version(number));
 	await settle();
 };
 
@@ -67,7 +71,10 @@ beforeEach(() => {
 	vi.spyOn(Date, "now").mockImplementation(() => time);
 	startUploading();
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(async () => {
+	await settle();
+	vi.restoreAllMocks();
+});
 
 it("continues on another computer, including unticked files", async () => {
 	await markViewed(a, 1);
@@ -100,39 +107,104 @@ it("uploads newer progress again when a sync overwrites it with older", async ()
 	expect(await viewed()).toEqual({ [a]: [1], [b]: [1] });
 });
 
-it("replaces older progress as a whole", async () => {
-	await markViewed(a, 1);
+/** The version that counts for each file; older ones may differ between browsers. */
+const counting = (files: Readonly<Record<string, number[]>>) =>
+	Object.fromEntries(Object.entries(files).map(([p, v]) => [p, v.at(-1)]));
+
+/** Lets both computers click before either has seen what the other did. */
+const apart = async (
+	onDesktop: () => Promise<void>,
+	onLaptop: () => Promise<void>,
+) => {
+	const before = await sync.get(null);
+	at(time + 1000);
+	await onDesktop();
 	const fromDesktop = await sync.get(null);
-	await sync.clear();
 	await switchTo("laptop");
 	await sync.clear();
-	at(time + 1000);
-	await markViewed(b, 2);
-	const fromLaptop = await sync.get(null);
-	expect(fromLaptop).not.toEqual(fromDesktop);
-	await switchTo("desktop");
-	expect(await viewed()).toEqual({ [b]: [2] });
-});
-
-it("never lets ticks taken over from GitLab replace progress", async () => {
-	await markViewed(a, 1);
-	const synced = await sync.get(null);
-	await sync.clear();
-	await switchTo("laptop");
-	at(time + 1000);
-	const store = createReviewStore(mr());
-	await store.download();
-	await store.markViewed(b, review(1), { takenOver: true });
+	await sync.set(before);
 	await settle();
-	expect(await sync.get(null)).toEqual({});
-	await sync.set(synced);
-	expect(await viewed()).toEqual({ [a]: [1], [b]: [1] });
+	at(time + 1000);
+	await onLaptop();
+	await sync.set(fromDesktop);
+	await settle();
+	const onLaptopNow = await viewed();
+	await switchTo("desktop");
+	expect(counting(await viewed())).toEqual(counting(onLaptopNow));
+	return onLaptopNow;
+};
+
+it("keeps what was ticked on both", async () => {
+	expect(
+		await apart(
+			() => markViewed(a, 1),
+			() => markViewed(b, 2),
+		),
+	).toEqual({ [a]: [1], [b]: [2] });
 });
 
-const existing = (file: string, version: number, day: string, iid = 3) => ({
+it("keeps the newer version when both ticked the same file", async () => {
+	const result = await apart(
+		() => markViewed(a, 3),
+		() => markViewed(a, 2),
+	);
+	expect(result[a]?.at(-1)).toBe(3);
+});
+
+it("carries over an untick and nothing else", async () => {
+	await markViewed(a, 1);
+	await markViewed(b, 1);
+	await switchTo("laptop");
+	await viewed();
+	await switchTo("desktop");
+	expect(
+		await apart(
+			() => untick(a, 1),
+			() => markViewed(c, 1),
+		),
+	).toEqual({ [b]: [1], [c]: [1] });
+});
+
+it("goes back to the version viewed before on both", async () => {
+	await markViewed(a, 1);
+	await markViewed(a, 2);
+	await switchTo("laptop");
+	expect(Object.keys(await viewed())).toEqual([a]);
+	await switchTo("desktop");
+	at(time + 1000);
+	await untick(a, 2);
+	expect(await viewed()).toEqual({ [a]: [1] });
+	await switchTo("laptop");
+	expect((await viewed())[a]).toEqual([1]);
+	await markViewed(a, 2);
+	await switchTo("desktop");
+	expect(await viewed()).toEqual({ [a]: [1, 2] });
+});
+
+it("never lets a tick taken over from GitLab undo an untick", async () => {
+	await markViewed(a, 1);
+	at(time + 1000);
+	await untick(a, 1);
+	const synced = await sync.get(null);
+	await switchTo("laptop");
+	await sync.clear();
+	const store = createReviewStore(mr());
+	await store.importTicks(
+		new Map([
+			[a, version(1)],
+			[b, version(1)],
+		]),
+	);
+	await settle();
+	await sync.set(synced);
+	expect(await viewed()).toEqual({ [b]: [1] });
+	expect((await store.load()).unticked).toEqual(new Set([a]));
+});
+
+const existing = (file: string, number: number, day: string, iid = 3) => ({
 	[`reviews|https://gitlab.example.com|1|2|${iid}|${file}`]: {
 		v: 1,
-		reviews: [{ ...review(version), viewedAt: `2020-01-${day}T00:00:00.000Z` }],
+		reviews: [{ ...review(number), viewedAt: `2020-01-${day}T00:00:00.000Z` }],
 	},
 });
 
@@ -143,76 +215,47 @@ it.each([
 	"combines progress from before there was sync ($desktop, $laptop)",
 	async (day) => {
 		await local.set(existing(a, 1, day.desktop));
-		await viewed();
+		await shareExistingProgress();
 		await switchTo("laptop");
 		await local.set({
 			...existing(a, 2, day.laptop),
 			...existing(b, 1, day.laptop),
 		});
+		await shareExistingProgress();
 		expect(await viewed()).toEqual({ [a]: [2], [b]: [1] });
 		await switchTo("desktop");
 		expect(await viewed()).toEqual({ [a]: [1, 2], [b]: [1] });
-		await createReviewStore(mr()).undoViewed(b, review(1).diffId);
-		await switchTo("laptop");
-		expect(await viewed()).toEqual({ [a]: [2] });
 	},
 );
 
-it("shares existing progress without opening each merge request", async () => {
+it("shares existing progress without opening each merge request, once", async () => {
 	await local.set({ ...existing(a, 1, "01", 5), ...existing(b, 2, "03", 6) });
+	await local.set({ "reviews|broken": 1 });
+	await sync.clear();
 	await shareExistingProgress();
 	await switchTo("laptop");
 	expect(await viewed(5)).toEqual({ [a]: [1] });
 	expect(await viewed(6)).toEqual({ [b]: [2] });
-	await createReviewStore(mr(5)).undoViewed(a, review(1).diffId);
-	await switchTo("desktop");
-	await shareExistingProgress();
-	expect(await viewed(5)).toEqual({});
 });
 
-it.each(["01", "03"])(
-	"combines what both shared before they met (%s)",
-	async (day) => {
-		await local.set(existing(a, 1, "02"));
-		await shareExistingProgress();
-		await settle();
-		const fromDesktop = await sync.get(null);
-		await switchTo("laptop");
-		await sync.clear();
-		await local.set(existing(b, 1, day));
-		await shareExistingProgress();
-		await settle();
-		await sync.set(fromDesktop);
-		await settle();
-		await viewed();
-		await switchTo("desktop");
-		await viewed();
-		await switchTo("laptop");
-		expect(await viewed()).toEqual({ [a]: [1], [b]: [1] });
-		await switchTo("desktop");
-		expect(await viewed()).toEqual({ [a]: [1], [b]: [1] });
-	},
-);
-
-it("combines progress that version 0.1.10 kept apart", async () => {
-	const changedKey = "changed|https://gitlab.example.com|1|2|3";
-	const from = (day: string) => Date.parse(`2020-01-${day}T00:00:00.000Z`);
-	await local.set({ ...existing(a, 1, "01"), [changedKey]: from("01") });
+it("reads what version 0.1.11 synced", async () => {
+	const data = deflateRawSync(
+		JSON.stringify([{ headSha: review(2).headSha, diffId: 2, files: [a, b] }]),
+	).toString("base64");
+	const key = "mr|https://gitlab.example.com|1|2|3|0";
+	await sync.set({
+		[key]: { v: 1, at: time, parts: 1, untouched: true, data },
+	});
+	await markViewed(b, 3);
+	expect(await viewed()).toEqual({ [a]: [2], [b]: [2, 3] });
 	await switchTo("laptop");
-	await local.set({ ...existing(b, 1, "02"), [changedKey]: from("02") });
-	await shareExistingProgress();
-	await switchTo("desktop");
-	await shareExistingProgress();
-	await viewed();
-	await switchTo("laptop");
-	expect(await viewed()).toEqual({ [a]: [1], [b]: [1] });
-	await switchTo("desktop");
-	expect(await viewed()).toEqual({ [a]: [1], [b]: [1] });
+	expect((await viewed())[b]?.at(-1)).toBe(3);
+	expect((await viewed())[a]).toEqual([2]);
 });
 
 it("leaves synced data alone that it can't read", async () => {
 	const key = "mr|https://gitlab.example.com|1|2|3|0";
-	const future = { v: 2, something: "new" };
+	const future = { v: 3, something: "new" };
 	await sync.set({ [key]: future });
 	await markViewed(a, 1);
 	expect(await sync.get(null)).toEqual({ [key]: future });

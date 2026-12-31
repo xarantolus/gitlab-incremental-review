@@ -20,7 +20,6 @@ import {
 } from "../../src/gitlab/page.ts";
 import {
 	type IncrementalView,
-	reviewOf,
 	startIncrementalView,
 } from "../../src/incremental-view.ts";
 import { log } from "../../src/log.ts";
@@ -137,7 +136,7 @@ export default defineContentScript({
 						);
 					view?.keepInPlace(path);
 					await (viewed
-						? store.markViewed(path, reviewOf(version))
+						? store.markViewed(path, version)
 						: store.undoViewed(path, version.id));
 					log.info(
 						`Saved a file as ${viewed ? "viewed" : "not viewed"} at version ${version.number}.`,

@@ -11,7 +11,13 @@ import {
 } from "./domain/file-states.ts";
 import { isShorter, type Patches } from "./domain/patches.ts";
 import { countOpenThreads } from "./domain/threads.ts";
-import type { ChangedFile, DiffId, FileHash, Version } from "./domain/types.ts";
+import type {
+	ChangedFile,
+	DiffId,
+	FileHash,
+	FilePath,
+	Version,
+} from "./domain/types.ts";
 import {
 	addNote,
 	diffElement,
@@ -320,10 +326,17 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 		});
 	};
 
+	/** Leaves out files that were unticked in another browser while GitLab still has the tick here. */
+	const withoutUnticked = async (ticks: ReadonlyMap<FilePath, Version>) => {
+		if (!(await store.hasOutdatedTicks())) return ticks;
+		const { unticked } = await store.load();
+		return new Map([...ticks].filter(([path]) => !unticked.has(path)));
+	};
+
 	/** Takes over ticks GitLab knows about and we don't, such as those from before the installation. */
 	const importGitlabTicks = async (latestFiles: readonly ChangedFile[]) => {
 		const viewedIds = gitlabViewedIds(app, localStorage);
-		const { logs, unreadable } = await store.load();
+		const { logs } = await store.load();
 		const versions = [{ version: latest, files: latestFiles }];
 		const searchOlder = viewedIds.size > 0 && !(await store.isImported());
 		let complete = true;
@@ -342,12 +355,12 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 				);
 			}
 		}
-		const ticked = versionsTickedInGitlab({ versions, viewedIds, logs });
-		if (ticked.size > 0)
+		const ticked = await withoutUnticked(
+			versionsTickedInGitlab({ versions, viewedIds, logs }),
+		);
+		if (ticked.size > 0) {
 			log.info(`Taking over ${ticked.size} files ticked in GitLab.`);
-		for (const [path, version] of ticked) {
-			if (!unreadable.includes(path))
-				await store.markViewed(path, reviewOf(version), { takenOver: true });
+			await store.importTicks(ticked);
 		}
 		if (complete) await store.setImported();
 	};
@@ -386,7 +399,7 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 			);
 			return false;
 		}
-		const missed = ticksWeMissed({
+		const found = ticksWeMissed({
 			state: current,
 			viewedIds,
 			recordedIds: (s) => {
@@ -395,11 +408,13 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 				return new Set(shas.flatMap((sha) => idsAt.get(sha) ?? []));
 			},
 		});
-		if (missed.length > 0)
-			log.info(`Taking over ${missed.length} later ticks from GitLab.`);
-		for (const path of missed)
-			await store.markViewed(path, reviewOf(latest), { takenOver: true });
-		return missed.length > 0;
+		const missed = await withoutUnticked(
+			new Map(found.map((path) => [path, latest])),
+		);
+		if (missed.size === 0) return false;
+		log.info(`Taking over ${missed.size} later ticks from GitLab.`);
+		await store.importTicks(missed);
+		return true;
 	};
 
 	/**
@@ -407,10 +422,10 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 	 * write its old ones again, so this is repeated until a page opens with the right ones.
 	 */
 	const updateGitlabTicks = async () => {
-		const outdated = await store.outdatedTicks();
-		if (!state || !outdated) return;
+		if (!state || !(await store.hasOutdatedTicks())) return;
+		const { unticked } = await store.load();
 		const present = gitlabViewedIds(app, localStorage);
-		const wanted = ticksForGitlab(state, present, outdated);
+		const wanted = ticksForGitlab(state, present, unticked);
 		removedIds = removedIds.union(present.difference(wanted));
 		const differences = wanted.symmetricDifference(present).size;
 		if (differences > 0) {
@@ -541,10 +556,9 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 			return { result: evaluate(), unreadable };
 		};
 
-		const canImport = !state && (await store.outdatedTicks()) !== "replaced";
-		if (canImport) await importGitlabTicks(files);
+		if (!state) await importGitlabTicks(files);
 		let { result, unreadable } = await decide();
-		if (canImport && (await importMissedTicks(result)))
+		if (!state && (await importMissedTicks(result)))
 			({ result, unreadable } = await decide());
 		state = result;
 		if (unreadable.length) {
@@ -651,9 +665,3 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 
 	return { keepInPlace: (path) => void kept.add(path) };
 }
-
-export const reviewOf = (version: Version) => ({
-	headSha: version.headSha,
-	diffId: version.id,
-	viewedAt: new Date().toISOString(),
-});
