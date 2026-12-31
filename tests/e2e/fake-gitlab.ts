@@ -131,6 +131,7 @@ export async function startFakeGitlab(
 						head_sha: head(i + 1),
 						base_sha: baseAt(i + 1),
 						is_merge_head: false,
+						created_at: `2030-01-0${i + 1}T10:00:00.000Z`,
 					}))
 					.reverse(),
 			},

@@ -17,6 +17,7 @@ export const version = (number: number, base = 0): Version => ({
 	headSha: sha(number),
 	baseSha: sha(base),
 	number,
+	pushedAt: undefined,
 });
 
 export const file = (newPath: string, oldPath = newPath): ChangedFile => ({

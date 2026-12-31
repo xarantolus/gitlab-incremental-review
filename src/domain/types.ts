@@ -64,6 +64,8 @@ export type Version = Readonly<{
 	baseSha: CommitSha;
 	/** Counted from 1 in the order the versions were pushed. */
 	number: number;
+	/** Undefined if GitLab doesn't say. */
+	pushedAt: Date | undefined;
 }>;
 
 export type ChangedFile = Readonly<{

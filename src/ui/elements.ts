@@ -18,6 +18,13 @@ export function button(label: string, onClick: () => void): HTMLButtonElement {
 	return element;
 }
 
+/** A short mark, with the explanation on hover. */
+export function label(text: string, explanation: string): HTMLElement {
+	const element = el("span", "gir-label", text);
+	element.title = explanation;
+	return element;
+}
+
 export function link(label: string, href: string): HTMLAnchorElement {
 	const element = el("a", "gl-link", label);
 	element.href = href;

@@ -41,7 +41,8 @@ import {
 import { log } from "./log.ts";
 import type { ReviewStore } from "./storage/reviews.ts";
 import { createBar } from "./ui/bar.ts";
-import { button, el, link, plural } from "./ui/elements.ts";
+import { button, el, label, link, plural } from "./ui/elements.ts";
+import { describeVersion } from "./ui/version.ts";
 
 const FULL = "full";
 
@@ -117,27 +118,33 @@ export function startIncrementalView(options: {
 		const note = el(
 			"div",
 			"gir-file-note",
-			el("span", "", `Changes since version ${s.since.number}.`),
+			label(
+				`Since ${describeVersion(s.since)}`,
+				"Only what changed since you last viewed this file",
+			),
 		);
 		if (hiddenLines) {
-			const toggle = button("Show them", () => {
+			const name = (action: string) => {
+				toggle.textContent = action;
+				toggle.setAttribute("aria-label", `${action} target branch lines`);
+			};
+			const toggle = button("", () => {
 				const shown = element.toggleAttribute("data-gir-show-target");
-				toggle.textContent = shown ? "Hide them" : "Show them";
+				name(shown ? "Hide" : "Show");
 			});
+			name("Show");
 			note.append(
-				el(
-					"span",
-					"",
-					`${plural(hiddenLines, "changed line")} from the target branch hidden.`,
+				label(
+					plural(hiddenLines, "target branch line"),
+					"Changed by updating the target branch, not by the author",
 				),
 				toggle,
 			);
 		} else if (s.rebased && hiddenLines === undefined) {
 			note.append(
-				el(
-					"span",
-					"",
-					"The target branch was updated in between, so some lines may come from there.",
+				label(
+					"May include target branch changes",
+					"The target branch was updated since you last viewed this file",
 				),
 			);
 		}
@@ -174,7 +181,10 @@ export function startIncrementalView(options: {
 			el(
 				"div",
 				"gir-file-note",
-				`Shown in full, which is shorter than the changes since version ${s.since.number}.`,
+				label(
+					"Full diff",
+					`Shorter than the changes since ${describeVersion(s.since)}`,
+				),
 			),
 		);
 		return parsed;
@@ -250,9 +260,9 @@ export function startIncrementalView(options: {
 			el(
 				"div",
 				"gir-file-note gir-thread-note",
-				`Unchanged since you viewed it. Shown because of ${plural(count, "open thread")}.`,
+				label("Unchanged", "No changes since you last viewed this file"),
 				// GitLab leaves threads on lines that are gone out of the diff, but never out of Overview.
-				link("See all threads in Overview", page.mrPath),
+				link(plural(count, "open thread"), page.mrPath),
 			),
 		);
 	};

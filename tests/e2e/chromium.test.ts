@@ -68,7 +68,9 @@ describe("incremental changes", { timeout: 40_000 }, () => {
 		await launch();
 		const page = await openIncremental();
 		await file(page, "a.ts").getByText("only new: a2").waitFor();
-		await file(page, "a.ts").getByText("Changes since version 1.").waitFor();
+		await file(page, "a.ts")
+			.getByText(/^Since 1 Jan 2030, \d\d:\d\d \(version 1\)$/)
+			.waitFor();
 		expect(await file(page, "b.ts").isVisible()).toBe(false);
 		const opacityInTree = (name: string) =>
 			page
@@ -152,7 +154,7 @@ describe("incremental changes", { timeout: 40_000 }, () => {
 		gitlab.push({ "a.ts": "a3", "b.ts": "b1", "c.ts": "c1" });
 		const incremental = await openIncremental();
 		await file(incremental, "a.ts")
-			.getByText("Changes since version 1.")
+			.getByText(/^Since 1 Jan 2030, \d\d:\d\d \(version 1\)$/)
 			.waitFor();
 		await summary(incremental)
 			.getByText(
@@ -167,7 +169,7 @@ describe("incremental changes", { timeout: 40_000 }, () => {
 		const before = listRequests();
 		await incremental.reload();
 		await file(incremental, "a.ts")
-			.getByText("Changes since version 1.")
+			.getByText(/^Since 1 Jan 2030, \d\d:\d\d \(version 1\)$/)
 			.waitFor();
 		expect(listRequests() - before).toBe(3);
 	});
@@ -300,7 +302,7 @@ describe("incremental changes", { timeout: 40_000 }, () => {
 		await tick(page, "a.ts");
 		await page
 			.getByRole("alert")
-			.getByText("count as viewed up to version 2")
+			.getByText(/count as viewed up to 2 Jan 2030, .+ \(version 2\)/)
 			.waitFor();
 		await reload(page);
 		await summary(page).getByText("1 file not viewed yet.").waitFor();
@@ -353,25 +355,23 @@ describe("incremental changes", { timeout: 40_000 }, () => {
 			.waitFor();
 		await summary(page).getByText("2 unchanged files hidden.").waitFor();
 		await file(page, "b.ts")
-			.getByText("Shown because of 2 open threads.")
+			.getByRole("link", { name: "2 open threads" })
 			.waitFor();
 		expect(await file(page, "b.ts").getByLabel("Viewed").isChecked()).toBe(
 			true,
 		);
 		await file(page, "a.ts").getByText("only new: a2").waitFor();
-		expect(await page.getByText("Shown because of").count()).toBe(1);
+		expect(await page.getByText("Unchanged", { exact: true }).count()).toBe(1);
 		expect(await file(page, "c.ts").isVisible()).toBe(false);
 
-		await page
-			.getByRole("link", { name: "See all threads in Overview" })
-			.click();
+		await page.getByRole("link", { name: "2 open threads" }).click();
 		await page.waitForURL(gitlab.changesUrl.replace(/\/diffs$/, ""));
 		await page.goBack();
-		await file(page, "b.ts").getByText("Shown because of").waitFor();
+		await file(page, "b.ts").getByText("2 open threads").waitFor();
 
 		await tick(page, "b.ts");
 		await summary(page).getByText("1 not viewed yet").waitFor();
-		expect(await page.getByText("Shown because of").count()).toBe(0);
+		expect(await page.getByText("Unchanged", { exact: true }).count()).toBe(0);
 	});
 
 	it("opens the review when threads can't be checked", async () => {
@@ -441,7 +441,7 @@ describe("incremental changes", { timeout: 40_000 }, () => {
 			.getByText("2 files changed since your last look.")
 			.waitFor();
 		await file(page, "far.ts")
-			.getByText("some lines may come from there")
+			.getByText("May include target branch changes")
 			.waitFor();
 		await row(page, "far.ts", "theirs").waitFor();
 		expect(await page.getByRole("alert").count()).toBe(0);
@@ -462,17 +462,19 @@ describe("incremental changes", { timeout: 40_000 }, () => {
 
 		const page = await openIncremental();
 		await row(page, "a.ts", "fixed").waitFor();
-		const note = file(page, "a.ts").getByText(
-			"4 changed lines from the target branch hidden.",
-		);
+		const note = file(page, "a.ts").getByText("4 target branch lines");
 		await note.waitFor();
 		expect(await row(page, "a.ts", "theirs").isVisible()).toBe(false);
 		expect(await row(page, "a.ts", "5").isVisible()).toBe(false);
 
-		await page.getByRole("button", { name: "Show them" }).click();
+		await file(page, "a.ts")
+			.getByRole("button", { name: "Show target branch lines" })
+			.click();
 		await row(page, "a.ts", "theirs").waitFor();
 		await row(page, "a.ts", "theirs again").waitFor();
-		await page.getByRole("button", { name: "Hide them" }).click();
+		await file(page, "a.ts")
+			.getByRole("button", { name: "Hide target branch lines" })
+			.click();
 		await row(page, "a.ts", "theirs").waitFor({ state: "hidden" });
 
 		await row(page, "a.ts", "theirs").evaluate((line) => {
@@ -493,11 +495,7 @@ describe("incremental changes", { timeout: 40_000 }, () => {
 		gitlab.rebase({ "a.ts": `${target}\nshort` }, { "a.ts": target });
 
 		let page = await openIncremental();
-		await file(page, "a.ts")
-			.getByText(
-				"Shown in full, which is shorter than the changes since version 1.",
-			)
-			.waitFor();
+		await file(page, "a.ts").getByText("Full diff").waitFor();
 		await row(page, "a.ts", "short").waitFor();
 		expect(await row(page, "a.ts", "a").count()).toBe(0);
 		await tick(page, "a.ts");
@@ -505,7 +503,9 @@ describe("incremental changes", { timeout: 40_000 }, () => {
 
 		gitlab.rebase({ "a.ts": `${target}\nshort\nnext` }, { "a.ts": target });
 		page = await openIncremental();
-		await file(page, "a.ts").getByText("Changes since version 2.").waitFor();
+		await file(page, "a.ts")
+			.getByText(/^Since 2 Jan 2030, \d\d:\d\d \(version 2\)$/)
+			.waitFor();
 		await row(page, "a.ts", "next").waitFor();
 		expect(await row(page, "a.ts", "short").count()).toBeLessThan(2);
 	});

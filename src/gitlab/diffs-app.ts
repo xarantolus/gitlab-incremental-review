@@ -6,6 +6,7 @@ const SourceVersion = z.object({
 	head_sha: CommitSha,
 	base_sha: CommitSha,
 	is_merge_head: z._default(z.boolean(), false),
+	created_at: z.catch(z.optional(z.iso.datetime({ offset: true })), undefined),
 });
 
 const AppData = z.object({
@@ -41,6 +42,7 @@ export function readDiffsApp(doc: Document): DiffsApp | undefined {
 		headSha: v.head_sha,
 		baseSha: v.base_sha,
 		number: pushed.length - index,
+		pushedAt: v.created_at ? new Date(v.created_at) : undefined,
 	}));
 	if (!latest) return undefined;
 	return {

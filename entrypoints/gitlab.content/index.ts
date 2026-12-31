@@ -29,6 +29,7 @@ import { createTickCheck } from "../../src/tick-check.ts";
 import { createBar } from "../../src/ui/bar.ts";
 import { keepTabs, reloadForChangesTab } from "../../src/ui/tab.ts";
 import { showToast } from "../../src/ui/toast.ts";
+import { describeVersion } from "../../src/ui/version.ts";
 
 const currentUrl = () => new URL(location.href);
 
@@ -144,7 +145,7 @@ export default defineContentScript({
 					if (viewed && partial && !explainedPartial) {
 						explainedPartial = true;
 						showToast(
-							`Files you tick here count as viewed up to version ${version.number}, including earlier changes this page doesn't show.`,
+							`Files you tick here count as viewed up to ${describeVersion(version)}, including earlier changes this page doesn't show.`,
 						);
 					}
 				} catch (error) {
