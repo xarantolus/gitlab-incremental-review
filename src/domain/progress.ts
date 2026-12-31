@@ -12,10 +12,12 @@ export type ViewedVersion = Readonly<{ headSha: CommitSha; diffId: DiffId }>;
 export type FileProgress = Readonly<{
 	/** When the user last ticked or unticked it, or 0 if that isn't known. */
 	time: number;
-	/** Whether that was an untick, which brings back the version viewed before, if any. */
-	unticked: boolean;
-	version: ViewedVersion | undefined;
-}>;
+}> &
+	(
+		| Readonly<{ kind: "viewed"; version: ViewedVersion }>
+		/** An untick brings back the version viewed before, if any. */
+		| Readonly<{ kind: "unticked"; version: ViewedVersion | undefined }>
+	);
 export type Progress = ReadonlyMap<FilePath, FileProgress>;
 
 export const lastReview = (log: ReviewLog) => log.at(-1) ?? log[0];
@@ -28,14 +30,15 @@ export function progressOf(
 ): Progress {
 	const progress = new Map<FilePath, FileProgress>();
 	for (const [path, time] of unticked)
-		progress.set(path, { time, unticked: true, version: undefined });
+		progress.set(path, { kind: "unticked", time, version: undefined });
 	for (const [path, log] of logs) {
 		const { headSha, diffId } = lastReview(log);
 		const viewedAt = viewedTime(log);
-		const untickedAt = unticked.get(path) ?? 0;
+		const untickedAt = unticked.get(path);
+		const isUnticked = untickedAt !== undefined && untickedAt >= viewedAt;
 		progress.set(path, {
-			time: Math.max(viewedAt, untickedAt),
-			unticked: untickedAt > 0 && untickedAt >= viewedAt,
+			kind: isUnticked ? "unticked" : "viewed",
+			time: isUnticked ? untickedAt : viewedAt,
 			version: { headSha, diffId },
 		});
 	}
@@ -44,16 +47,17 @@ export function progressOf(
 
 const isSameFile = (a: FileProgress | undefined, b: FileProgress | undefined) =>
 	a?.time === b?.time &&
-	a?.unticked === b?.unticked &&
+	a?.kind === b?.kind &&
 	a?.version?.diffId === b?.version?.diffId &&
 	a?.version?.headSha === b?.version?.headSha;
 
 /** Of two ticks, the one of the newer version wins. Otherwise the later click does. */
 function newer(a: FileProgress, b: FileProgress): FileProgress {
 	const [idA, idB] = [a.version?.diffId ?? 0, b.version?.diffId ?? 0];
-	if (!a.unticked && !b.unticked && idA !== idB) return idA > idB ? a : b;
-	if (a.unticked !== b.unticked && (a.time === b.time || !a.time || !b.time))
-		return a.unticked ? a : b;
+	if (a.kind === "viewed" && b.kind === "viewed" && idA !== idB)
+		return idA > idB ? a : b;
+	if (a.kind !== b.kind && (a.time === b.time || !a.time || !b.time))
+		return a.kind === "unticked" ? a : b;
 	if (a.time !== b.time) return a.time > b.time ? a : b;
 	return idA >= idB ? a : b;
 }
@@ -86,7 +90,7 @@ export function changesFor(
 	merged: Progress,
 ): readonly LocalChange[] {
 	return [...merged].flatMap(([path, file]): LocalChange[] => {
-		const { time, unticked, version } = file;
+		const { kind, time, version } = file;
 		const before = ours.get(path);
 		if (isSameFile(before, file)) return [];
 		if (!version) {
@@ -102,7 +106,7 @@ export function changesFor(
 			{
 				path,
 				log: first ? [first, ...rest, review] : [review],
-				untickedAt: unticked ? time : undefined,
+				untickedAt: kind === "unticked" ? time : undefined,
 				isVisible: known !== version.diffId,
 			},
 		];

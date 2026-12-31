@@ -9,23 +9,35 @@ const PART_LENGTH = 7500;
 const MAX_LENGTH = 100_000;
 const MAX_ITEMS = 500;
 
-const Part = z.strictObject({
-	v: z.literal([1, 2]),
+const AnyPart = {
 	/** When the user last ticked or unticked a file of this merge request. */
 	at: z.int(),
 	parts: z.int().check(z.positive()),
-	/** The same for all parts that were written together. */
-	id: z.optional(z.string()),
 	data: z.string(),
-	/** Only in version 1. */
+};
+/** Written until 0.1.11. */
+const PartV1 = z.strictObject({
+	...AnyPart,
+	v: z.literal(1),
 	untouched: z.optional(z.literal(true)),
 });
+const PartV2 = z.strictObject({
+	...AnyPart,
+	v: z.literal(2),
+	/** The same for all parts that were written together. */
+	id: z.string(),
+});
+const Part = z.discriminatedUnion("v", [PartV1, PartV2]);
 type Part = z.infer<typeof Part>;
+type PartV2 = z.infer<typeof PartV2>;
+
+const belongTogether = (a: Part, b: Part) =>
+	a.at === b.at && (a.v === 2 && b.v === 2 ? a.id === b.id : a.v === b.v);
 
 const Version = { headSha: CommitSha, diffId: DiffId };
 const Time = z.int().check(z.nonnegative());
 
-/** Written until 0.1.11. It knows neither when a file was ticked nor what was unticked. */
+/** It knows neither when a file was ticked nor what was unticked. */
 const DataV1 = z.array(
 	z.strictObject({ ...Version, files: z.array(FilePath) }),
 );
@@ -38,6 +50,7 @@ const DataV2 = z.strictObject({
 	),
 	unticked: z.array(z.tuple([FilePath, Time])),
 });
+type DataV2 = z.infer<typeof DataV2>;
 
 export type SyncedProgress =
 	| Readonly<{ kind: "none" }>
@@ -51,17 +64,17 @@ const pipe = (bytes: BlobPart, through: GenericTransformStream) =>
 	new Response(new Blob([bytes]).stream().pipeThrough(through));
 
 async function pack(progress: Progress): Promise<string> {
-	const viewed = new Map<string, z.infer<typeof DataV2>["viewed"][number]>();
+	const viewed = new Map<string, DataV2["viewed"][number]>();
 	const unticked: [FilePath, number][] = [];
-	for (const [path, { time, unticked: isUnticked, version }] of progress) {
-		if (isUnticked) unticked.push([path, time]);
+	for (const [path, { kind, time, version }] of progress) {
+		if (kind === "unticked") unticked.push([path, time]);
 		if (!version) continue;
 		const key = `${version.diffId} ${version.headSha}`;
 		const group = viewed.get(key) ?? { ...version, files: [] };
 		group.files.push([path, time]);
 		viewed.set(key, group);
 	}
-	const data: z.infer<typeof DataV2> = {
+	const data: DataV2 = {
 		viewed: [...viewed.values()],
 		unticked,
 	};
@@ -74,46 +87,52 @@ async function pack(progress: Progress): Promise<string> {
 	);
 }
 
-function parseData(json: unknown): Progress | undefined {
-	const old = DataV1.safeParse(json).data;
-	const data = old
-		? {
-				viewed: old.map(({ files, ...version }) => ({
-					...version,
-					files: files.map((path) => [path, 0] as const),
-				})),
-				unticked: [],
-			}
-		: DataV2.safeParse(json).data;
-	const unticked = new Set(data?.unticked.map(([path]) => path));
-	return (
-		data &&
-		new Map<FilePath, FileProgress>([
-			...data.unticked.map(
-				([path, time]) =>
-					[path, { time, unticked: true, version: undefined }] as const,
-			),
-			...data.viewed.flatMap(({ headSha, diffId, files }) =>
-				files.map(
-					([path, time]) =>
-						[
-							path,
-							{
-								time,
-								unticked: unticked.has(path),
-								version: { headSha, diffId },
-							},
-						] as const,
-				),
-			),
-		])
-	);
+const withoutTimes = ({
+	files,
+	...version
+}: z.infer<typeof DataV1>[number]): DataV2["viewed"][number] => ({
+	...version,
+	files: files.map((path) => [path, 0]),
+});
+
+function progressIn({ viewed, unticked }: DataV2): Progress {
+	const progress = new Map<FilePath, FileProgress>();
+	const untickedPaths = new Set(unticked.map(([path]) => path));
+	for (const [path, time] of unticked)
+		progress.set(path, { kind: "unticked", time, version: undefined });
+	for (const { files, ...version } of viewed)
+		for (const [path, time] of files) {
+			const kind = untickedPaths.has(path) ? "unticked" : "viewed";
+			progress.set(path, { kind, time, version });
+		}
+	return progress;
 }
 
-async function unpack(data: string): Promise<Progress | undefined> {
+function parseData(v: Part["v"], json: unknown): Progress | undefined {
+	switch (v) {
+		case 1: {
+			const data = DataV1.safeParse(json).data;
+			return (
+				data && progressIn({ viewed: data.map(withoutTimes), unticked: [] })
+			);
+		}
+		case 2: {
+			const data = DataV2.safeParse(json).data;
+			return data && progressIn(data);
+		}
+		default:
+			return v satisfies never;
+	}
+}
+
+async function unpack(
+	v: Part["v"],
+	data: string,
+): Promise<Progress | undefined> {
 	try {
 		const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
 		return parseData(
+			v,
 			await pipe(bytes, new DecompressionStream("deflate-raw")).json(),
 		);
 	} catch {
@@ -133,11 +152,10 @@ export async function readSynced(mrKey: MrKey): Promise<SyncedProgress> {
 		if (!(key in all)) return { kind: "incomplete" };
 		const part = Part.safeParse(all[key]).data;
 		if (!part) return { kind: "unreadable" };
-		if (part.at !== first.at || part.id !== first.id)
-			return { kind: "incomplete" };
+		if (!belongTogether(part, first)) return { kind: "incomplete" };
 		data += part.data;
 	}
-	const progress = await unpack(data);
+	const progress = await unpack(first.v, data);
 	return progress ? { kind: "ready", progress } : { kind: "incomplete" };
 }
 
@@ -160,7 +178,7 @@ export async function writeSynced(
 	const data = await pack(progress);
 	const parts = Math.ceil(data.length / PART_LENGTH);
 	const items = Object.fromEntries(
-		Array.from({ length: parts }, (_, i): [string, Part] => [
+		Array.from({ length: parts }, (_, i): [string, PartV2] => [
 			syncedKey(mrKey, i),
 			{
 				v: 2,
