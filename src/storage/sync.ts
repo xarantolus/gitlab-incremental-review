@@ -14,6 +14,8 @@ const Part = z.strictObject({
 	at: z.int(),
 	parts: z.int().check(z.positive()),
 	data: z.string(),
+	/** Set while it only holds progress from before there was sync. */
+	untouched: z.optional(z.literal(true)),
 });
 type Part = z.infer<typeof Part>;
 
@@ -31,7 +33,12 @@ export type SyncedProgress =
 	| Readonly<{ kind: "unreadable" }>
 	/** Its parts belong to different states, because not all of them have arrived. */
 	| Readonly<{ kind: "incomplete"; at: number }>
-	| Readonly<{ kind: "ready"; at: number; progress: SharedProgress }>;
+	| Readonly<{
+			kind: "ready";
+			at: number;
+			untouched: boolean;
+			progress: SharedProgress;
+	  }>;
 
 const PREFIX = "mr|";
 const prefixOf = (mrKey: string) => `${PREFIX}${mrKey}|`;
@@ -82,7 +89,9 @@ export async function readSynced(mrKey: string): Promise<SyncedProgress> {
 		data += part.data;
 	}
 	const progress = await unpack(data);
-	return progress ? { kind: "ready", at, progress } : { kind: "unreadable" };
+	return progress
+		? { kind: "ready", at, untouched: first.untouched ?? false, progress }
+		: { kind: "unreadable" };
 }
 
 const lengthOf = (items: Readonly<Record<string, unknown>>) =>
@@ -91,12 +100,15 @@ const lengthOf = (items: Readonly<Record<string, unknown>>) =>
 		0,
 	);
 
-/** Makes room by dropping the merge requests that were reviewed longest ago. */
+/**
+ * Makes room by dropping the merge requests that were reviewed longest ago. False if this one would
+ * have to be dropped itself.
+ */
 export async function writeSynced(
 	mrKey: string,
-	at: number,
+	{ at, untouched }: Readonly<{ at: number; untouched: boolean }>,
 	progress: SharedProgress,
-): Promise<void> {
+): Promise<boolean> {
 	const prefix = prefixOf(mrKey);
 	const data = await pack(progress);
 	const parts = Math.ceil(data.length / PART_LENGTH);
@@ -107,6 +119,7 @@ export async function writeSynced(
 				v: 1,
 				at,
 				parts,
+				...(untouched ? { untouched } : {}),
 				data: data.slice(i * PART_LENGTH, (i + 1) * PART_LENGTH),
 			},
 		]),
@@ -142,8 +155,10 @@ export async function writeSynced(
 		length += lengthOf(other.items);
 		count += keys.length;
 		isFull ||= length > MAX_LENGTH || count > MAX_ITEMS;
+		if (isFull && other.at > at) return false;
 		if (isFull && other.at !== Number.POSITIVE_INFINITY) removed.push(...keys);
 	}
 	if (removed.length > 0) await browser.storage.sync.remove(removed);
 	await browser.storage.sync.set(items);
+	return true;
 }

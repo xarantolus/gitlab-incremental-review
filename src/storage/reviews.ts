@@ -1,6 +1,10 @@
 import { browser } from "wxt/browser";
 import { z } from "zod/mini";
-import { takeOver, toShared } from "../domain/shared-progress.ts";
+import {
+	type SharedProgress,
+	takeOver,
+	toShared,
+} from "../domain/shared-progress.ts";
 import {
 	CommitSha,
 	DiffId,
@@ -42,6 +46,14 @@ const recordsPrefix = (mrKey: string) => `reviews|${mrKey}|`;
 /** Holds when the user last ticked or unticked a file of a merge request, in any browser. */
 const CHANGED = "changed|";
 
+/** Set while a merge request only holds progress from before there was sync. */
+const UNTOUCHED = "untouched|";
+
+/** Chromium allows 120 writes to its sync storage per minute. */
+const MAX_FIRST_UPLOADS = 100;
+
+const EXISTING_SHARED = "existing-progress-shared";
+
 /**
  * How GitLab's own ticks in this browser relate to progress that came from another one. "added":
  * ticks may be missing. "replaced": there may also be ticks that no longer count.
@@ -49,10 +61,24 @@ const CHANGED = "changed|";
 const OutdatedTicks = z.enum(["added", "replaced"]);
 export type OutdatedTicks = z.infer<typeof OutdatedTicks>;
 
+/** In an order that only depends on the contents. */
+const sorted = (progress: SharedProgress): SharedProgress =>
+	progress
+		.map((version) => ({ ...version, files: version.files.toSorted() }))
+		.sort((a, b) => a.diffId - b.diffId);
+
 const readChangedAt = async (mrKey: string): Promise<number | undefined> => {
 	const key = CHANGED + mrKey;
 	return z.int().safeParse((await browser.storage.local.get(key))[key]).data;
 };
+
+const readUntouched = async (mrKey: string): Promise<boolean> => {
+	const key = UNTOUCHED + mrKey;
+	return (await browser.storage.local.get(key))[key] === true;
+};
+
+const lastViewedAt = (logs: Iterable<ReviewLog>): number =>
+	Math.max(0, ...[...logs].flat().map((r) => Date.parse(r.viewedAt)));
 
 async function readLogs(mrKey: string): Promise<StoredReviews> {
 	const prefix = recordsPrefix(mrKey);
@@ -100,11 +126,46 @@ async function upload(mrKey: string): Promise<void> {
 		);
 	if (at === 0 || (synced.kind !== "none" && synced.at >= at)) return;
 	const { logs } = await readLogs(mrKey);
-	await writeSynced(mrKey, at, toShared(logs));
+	const untouched = await readUntouched(mrKey);
+	const written = await writeSynced(mrKey, { at, untouched }, toShared(logs));
 	logSync(
 		mrKey,
-		`handed ${logs.size} viewed files from ${timeOf(at)} to the browser's sync.`,
+		written
+			? `handed ${logs.size} viewed files from ${timeOf(at)} to the browser's sync.`
+			: "not uploaded, because newer merge requests take up all the space.",
 	);
+}
+
+/**
+ * Lets progress from before there was sync be uploaded without opening each merge request. Where
+ * another browser was first, both are combined once the merge request is opened. Version 0.1.10 didn't
+ * mark such progress, so that is made up for. Runs once per browser.
+ */
+export async function shareExistingProgress(): Promise<void> {
+	const all = await browser.storage.local.get(null);
+	if (all[EXISTING_SHARED] === true) return;
+	const byMr = new Map<string, ReviewLog[]>();
+	for (const [key, raw] of Object.entries(all)) {
+		const mrKey = /^reviews\|([^|]+\|\d+\|\d+\|\d+)\|/.exec(key)?.[1];
+		const reviews = StoredLog.safeParse(raw).data?.reviews;
+		if (!mrKey || !reviews || UNTOUCHED + mrKey in all) continue;
+		byMr.set(mrKey, [...(byMr.get(mrKey) ?? []), reviews]);
+	}
+	const newest = [...byMr]
+		.map(([mrKey, logs]) => ({ mrKey, at: lastViewedAt(logs) }))
+		.sort((a, b) => b.at - a.at)
+		.slice(0, MAX_FIRST_UPLOADS);
+	for (const { mrKey, at } of newest) {
+		const known = all[CHANGED + mrKey];
+		if (known === undefined) {
+			if ((await readSynced(mrKey)).kind !== "none") continue;
+		} else if (known !== at) continue;
+		await browser.storage.local.set({
+			[CHANGED + mrKey]: known === undefined ? at : at + 1,
+			[UNTOUCHED + mrKey]: true,
+		});
+	}
+	await browser.storage.local.set({ [EXISTING_SHARED]: true });
 }
 
 /**
@@ -149,6 +210,7 @@ export function createReviewStore(mr: MergeRequestRef) {
 	const importedKey = `imported|${mrKey}`;
 	const outdatedTicksKey = `outdated-ticks|${mrKey}`;
 	const changedKey = CHANGED + mrKey;
+	const untouchedKey = UNTOUCHED + mrKey;
 	const keyOf = (path: FilePath) => prefix + path;
 	let queue: Promise<unknown> = Promise.resolve();
 
@@ -172,6 +234,7 @@ export function createReviewStore(mr: MergeRequestRef) {
 	/** Always later than what this browser knew, even if another computer's clock is ahead. */
 	const nextChange = async () => ({
 		[changedKey]: Math.max(Date.now(), ((await readChangedAt(mrKey)) ?? 0) + 1),
+		[untouchedKey]: false,
 	});
 
 	const download = async () => {
@@ -179,12 +242,11 @@ export function createReviewStore(mr: MergeRequestRef) {
 		let changedAt = await readChangedAt(mrKey);
 		const isFirst = changedAt === undefined;
 		if (changedAt === undefined) {
-			// Progress from before there was sync, or none at all.
-			const times = [...logs.values()]
-				.flat()
-				.map((r) => Date.parse(r.viewedAt));
-			changedAt = Math.max(0, ...times);
-			await browser.storage.local.set({ [changedKey]: changedAt });
+			changedAt = lastViewedAt(logs.values());
+			await browser.storage.local.set({
+				[changedKey]: changedAt,
+				[untouchedKey]: changedAt > 0,
+			});
 		}
 		const synced = await readSynced(mrKey);
 		if (synced.kind !== "ready") {
@@ -196,20 +258,29 @@ export function createReviewStore(mr: MergeRequestRef) {
 			logSync(mrKey, reason);
 			return;
 		}
-		if (synced.at <= changedAt) {
+		// Progress from before there was sync is combined, whichever is newer. Later the other browser may
+		// have unticked files on purpose.
+		const combine =
+			synced.at !== changedAt &&
+			(isFirst || (synced.untouched && (await readUntouched(mrKey))));
+		if (synced.at <= changedAt && !combine) {
 			logSync(
 				mrKey,
 				`progress here is up to date (here ${timeOf(changedAt)}, synced ${timeOf(synced.at)}).`,
 			);
 			return;
 		}
-		const replace = !isFirst && changedAt > 0;
+		const replace = !combine && changedAt > 0;
 		const result = takeOver({
 			logs,
 			shared: synced.progress,
 			viewedAt: new Date(synced.at).toISOString(),
 			replace,
 		});
+		const hasMore =
+			combine &&
+			JSON.stringify(sorted(toShared(result))) !==
+				JSON.stringify(sorted(synced.progress));
 		const records = [...result]
 			.filter(([path, log]) => log !== logs.get(path))
 			.filter(([path]) => !unreadable.includes(path))
@@ -219,14 +290,15 @@ export function createReviewStore(mr: MergeRequestRef) {
 		if (gone.length > 0) await browser.storage.local.remove(gone.map(keyOf));
 		await browser.storage.local.set({
 			...Object.fromEntries(records),
-			[changedKey]: synced.at,
+			[changedKey]: hasMore ? Math.max(changedAt, synced.at) + 1 : synced.at,
+			[untouchedKey]: synced.untouched,
 			[outdatedTicksKey]: (replace
 				? "replaced"
 				: "added") satisfies OutdatedTicks,
 		});
 		logSync(
 			mrKey,
-			`took over ${result.size} viewed files from ${timeOf(synced.at)}.`,
+			`${combine ? "combined progress to" : "took over"} ${result.size} viewed files from ${timeOf(synced.at)}.`,
 		);
 	};
 

@@ -8,6 +8,7 @@ import {
 } from "../../src/domain/types.ts";
 import {
 	createReviewStore,
+	shareExistingProgress,
 	startUploading,
 } from "../../src/storage/reviews.ts";
 import { path, review } from "./support.ts";
@@ -128,21 +129,85 @@ it("never lets ticks taken over from GitLab replace progress", async () => {
 	expect(await viewed()).toEqual({ [a]: [1], [b]: [1] });
 });
 
-it("combines progress from before there was sync", async () => {
-	const record = (version: number, viewedAt: string) => ({
+const existing = (file: string, version: number, day: string, iid = 3) => ({
+	[`reviews|https://gitlab.example.com|1|2|${iid}|${file}`]: {
 		v: 1,
-		reviews: [{ ...review(version), viewedAt }],
-	});
-	const key = (file: string) =>
-		`reviews|https://gitlab.example.com|1|2|3|${file}`;
-	await local.set({ [key(a)]: record(1, "2030-01-01T00:00:00.000Z") });
+		reviews: [{ ...review(version), viewedAt: `2020-01-${day}T00:00:00.000Z` }],
+	},
+});
+
+it.each([
+	{ desktop: "01", laptop: "02" },
+	{ desktop: "02", laptop: "01" },
+])(
+	"combines progress from before there was sync ($desktop, $laptop)",
+	async (day) => {
+		await local.set(existing(a, 1, day.desktop));
+		await viewed();
+		await switchTo("laptop");
+		await local.set({
+			...existing(a, 2, day.laptop),
+			...existing(b, 1, day.laptop),
+		});
+		expect(await viewed()).toEqual({ [a]: [2], [b]: [1] });
+		await switchTo("desktop");
+		expect(await viewed()).toEqual({ [a]: [1, 2], [b]: [1] });
+		await createReviewStore(mr()).undoViewed(b, review(1).diffId);
+		await switchTo("laptop");
+		expect(await viewed()).toEqual({ [a]: [2] });
+	},
+);
+
+it("shares existing progress without opening each merge request", async () => {
+	await local.set({ ...existing(a, 1, "01", 5), ...existing(b, 2, "03", 6) });
+	await shareExistingProgress();
+	await switchTo("laptop");
+	expect(await viewed(5)).toEqual({ [a]: [1] });
+	expect(await viewed(6)).toEqual({ [b]: [2] });
+	await createReviewStore(mr(5)).undoViewed(a, review(1).diffId);
+	await switchTo("desktop");
+	await shareExistingProgress();
+	expect(await viewed(5)).toEqual({});
+});
+
+it.each(["01", "03"])(
+	"combines what both shared before they met (%s)",
+	async (day) => {
+		await local.set(existing(a, 1, "02"));
+		await shareExistingProgress();
+		await settle();
+		const fromDesktop = await sync.get(null);
+		await switchTo("laptop");
+		await sync.clear();
+		await local.set(existing(b, 1, day));
+		await shareExistingProgress();
+		await settle();
+		await sync.set(fromDesktop);
+		await settle();
+		await viewed();
+		await switchTo("desktop");
+		await viewed();
+		await switchTo("laptop");
+		expect(await viewed()).toEqual({ [a]: [1], [b]: [1] });
+		await switchTo("desktop");
+		expect(await viewed()).toEqual({ [a]: [1], [b]: [1] });
+	},
+);
+
+it("combines progress that version 0.1.10 kept apart", async () => {
+	const changedKey = "changed|https://gitlab.example.com|1|2|3";
+	const from = (day: string) => Date.parse(`2020-01-${day}T00:00:00.000Z`);
+	await local.set({ ...existing(a, 1, "01"), [changedKey]: from("01") });
+	await switchTo("laptop");
+	await local.set({ ...existing(b, 1, "02"), [changedKey]: from("02") });
+	await shareExistingProgress();
+	await switchTo("desktop");
+	await shareExistingProgress();
 	await viewed();
 	await switchTo("laptop");
-	await local.set({
-		[key(a)]: record(2, "2029-01-01T00:00:00.000Z"),
-		[key(b)]: record(1, "2029-01-01T00:00:00.000Z"),
-	});
-	expect(await viewed()).toEqual({ [a]: [2], [b]: [1] });
+	expect(await viewed()).toEqual({ [a]: [1], [b]: [1] });
+	await switchTo("desktop");
+	expect(await viewed()).toEqual({ [a]: [1], [b]: [1] });
 });
 
 it("leaves synced data alone that it can't read", async () => {
