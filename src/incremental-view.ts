@@ -38,6 +38,7 @@ import {
 	fetchPatches,
 	RequestError,
 } from "./gitlab/requests.ts";
+import { log } from "./log.ts";
 import type { ReviewStore } from "./storage/reviews.ts";
 import { createBar } from "./ui/bar.ts";
 import { button, el, link, plural } from "./ui/elements.ts";
@@ -231,6 +232,7 @@ export function startIncrementalView(options: {
 			);
 			box.setAttribute("role", "alert");
 			failed.set(hash, box);
+			log.warn(`A file's diff could not be loaded. ${messageOf(error)}`);
 			element.before(box);
 		}
 	};
@@ -330,11 +332,10 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 				);
 			}
 		}
-		for (const [path, version] of versionsTickedInGitlab({
-			versions,
-			viewedIds,
-			logs,
-		})) {
+		const ticked = versionsTickedInGitlab({ versions, viewedIds, logs });
+		if (ticked.size > 0)
+			log.info(`Taking over ${ticked.size} files ticked in GitLab.`);
+		for (const [path, version] of ticked) {
 			if (!unreadable.includes(path))
 				await store.markViewed(path, reviewOf(version), { takenOver: true });
 		}
@@ -384,6 +385,8 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 				return new Set(shas.flatMap((sha) => idsAt.get(sha) ?? []));
 			},
 		});
+		if (missed.length > 0)
+			log.info(`Taking over ${missed.length} later ticks from GitLab.`);
 		for (const path of missed)
 			await store.markViewed(path, reviewOf(latest), { takenOver: true });
 		return missed.length > 0;
@@ -399,9 +402,11 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 		const present = gitlabViewedIds(app, localStorage);
 		const wanted = ticksForGitlab(state, present, outdated);
 		removedIds = removedIds.union(present.difference(wanted));
-		if (wanted.symmetricDifference(present).size > 0)
+		const differences = wanted.symmetricDifference(present).size;
+		if (differences > 0) {
+			log.info(`Corrected ${differences} of GitLab's own Viewed ticks.`);
 			setGitlabViewedIds(app, localStorage, wanted);
-		else if (isFirstLook) await store.setTicksUpToDate();
+		} else if (isFirstLook) await store.setTicksUpToDate();
 	};
 
 	const checkPage = (final: boolean) => {
@@ -558,6 +563,15 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 			applyToPage();
 			showSummary();
 			checkPage(false);
+			if (state) {
+				const kinds = Object.groupBy(state.files, (s) => s.kind);
+				const counts = Object.entries(kinds).map(
+					([kind, found]) => `${found.length} ${kind}`,
+				);
+				log.info(
+					`Files at version ${latest.number}: ${counts.join(", ") || "none"}.`,
+				);
+			}
 			await updateGitlabTicks();
 			isFirstLook = false;
 			document.documentElement.dataset.gir = "ready";

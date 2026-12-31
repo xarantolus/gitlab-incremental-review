@@ -53,6 +53,10 @@ If you reviewed the same merge request on both before they synced, the one where
 - GitLab computes and renders the diffs; the extension only picks the version each file starts from.
 - Progress is stored in the extension. The extension itself only talks to the GitLab instance you're looking at. If browser sync is on, the browser also stores the instance's address, project and merge request numbers, file paths and viewed versions in your browser account.
 
+### Troubleshooting
+
+The extension writes what it does to the console, starting with `[GitLab Incremental Review]`: what it found and saved in the console of the merge request's page (F12), and what it hands to the browser's sync in its own console (`about:debugging#/runtime/this-firefox` or `chrome://extensions`, then "Inspect"). There, `await browser.storage.sync.get()` (`chrome.…` in Chrome) shows what is synced; Firefox's storage view lists only local data. Progress from another computer appears in the local data once you open that merge request.
+
 ### Limitations
 
 - Removing the extension deletes the progress on that computer.

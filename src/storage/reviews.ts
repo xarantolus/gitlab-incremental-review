@@ -10,6 +10,7 @@ import {
 	type ReviewLog,
 	type ReviewLogs,
 } from "../domain/types.ts";
+import { log as logger } from "../log.ts";
 import { mrKeyOfSynced, readSynced, writeSynced } from "./sync.ts";
 
 const StoredReview = z.strictObject({
@@ -77,15 +78,33 @@ async function readLogs(mrKey: string): Promise<StoredReviews> {
 	return { logs, unreadable };
 }
 
+const logSync = (mrKey: string, message: string) => {
+	const [instance, , project, iid] = mrKey.split("|");
+	logger.info(`Sync of !${iid} (project ${project}, ${instance}): ${message}`);
+};
+const timeOf = (at: number) => new Date(at).toLocaleString();
+
 /** Uploads the progress of a merge request if it is newer than what is synced. */
 async function upload(mrKey: string): Promise<void> {
 	// Read before the records: a tick in between then only leads to another upload.
-	const at = await readChangedAt(mrKey);
-	if (!at) return;
+	const at = (await readChangedAt(mrKey)) ?? 0;
 	const synced = await readSynced(mrKey);
-	if (synced.kind === "unreadable") return;
-	if (synced.kind !== "none" && synced.at >= at) return;
-	await writeSynced(mrKey, at, toShared((await readLogs(mrKey)).logs));
+	if (synced.kind === "unreadable") {
+		logSync(mrKey, "not uploaded, because the synced progress can't be read.");
+		return;
+	}
+	if (synced.kind !== "none" && synced.at > at)
+		logSync(
+			mrKey,
+			`progress from ${timeOf(synced.at)} has arrived. It is used once the merge request is open.`,
+		);
+	if (at === 0 || (synced.kind !== "none" && synced.at >= at)) return;
+	const { logs } = await readLogs(mrKey);
+	await writeSynced(mrKey, at, toShared(logs));
+	logSync(
+		mrKey,
+		`handed ${logs.size} viewed files from ${timeOf(at)} to the browser's sync.`,
+	);
 }
 
 /**
@@ -101,7 +120,7 @@ export function startUploading(): void {
 		for (const mrKey of waiting) {
 			waiting.delete(mrKey);
 			await upload(mrKey).catch((error: unknown) =>
-				console.warn("Review progress could not be synced.", error),
+				logger.warn("Review progress could not be synced.", error),
 			);
 		}
 		running = false;
@@ -168,7 +187,22 @@ export function createReviewStore(mr: MergeRequestRef) {
 			await browser.storage.local.set({ [changedKey]: changedAt });
 		}
 		const synced = await readSynced(mrKey);
-		if (synced.kind !== "ready" || synced.at <= changedAt) return;
+		if (synced.kind !== "ready") {
+			const reason = {
+				none: "nothing has arrived from another browser.",
+				incomplete: "only a part has arrived from another browser.",
+				unreadable: "the synced progress can't be read and is left alone.",
+			}[synced.kind];
+			logSync(mrKey, reason);
+			return;
+		}
+		if (synced.at <= changedAt) {
+			logSync(
+				mrKey,
+				`progress here is up to date (here ${timeOf(changedAt)}, synced ${timeOf(synced.at)}).`,
+			);
+			return;
+		}
 		const replace = !isFirst && changedAt > 0;
 		const result = takeOver({
 			logs,
@@ -190,13 +224,17 @@ export function createReviewStore(mr: MergeRequestRef) {
 				? "replaced"
 				: "added") satisfies OutdatedTicks,
 		});
+		logSync(
+			mrKey,
+			`took over ${result.size} viewed files from ${timeOf(synced.at)}.`,
+		);
 	};
 
 	return {
 		/** Takes over progress from another browser if it is newer. Without sync, nothing happens. */
 		download(): Promise<void> {
 			return enqueue(download).catch((error: unknown) =>
-				console.warn("Synced review progress could not be read.", error),
+				logger.warn("Synced review progress could not be read.", error),
 			);
 		},
 

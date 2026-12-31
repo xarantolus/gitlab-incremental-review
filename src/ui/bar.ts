@@ -1,4 +1,5 @@
 import type { FilePath } from "../domain/types.ts";
+import { log } from "../log.ts";
 import { button, el, link, plural } from "./elements.ts";
 
 export type BarContent =
@@ -111,6 +112,9 @@ export function createBar() {
 	return {
 		element,
 		show(content: BarContent) {
+			if (content.kind === "failed") log.warn(content.message);
+			else if (content.kind !== "loading" && content.kind !== "ready")
+				log.warn(`GitLab's Changes page can't be used: ${content.kind}.`);
 			status.replaceChildren(
 				...describe(content).map((part) =>
 					typeof part === "string" ? el("span", "", part) : part,
@@ -121,6 +125,7 @@ export function createBar() {
 		notice(text: string, ...actions: HTMLElement[]) {
 			if (shown.has(text)) return;
 			shown.add(text);
+			log.warn(text);
 			const notice = el("p", "gir-notice", text, ...actions);
 			notice.setAttribute("role", "alert");
 			notices.append(notice);

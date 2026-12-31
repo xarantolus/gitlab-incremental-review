@@ -1,3 +1,4 @@
+import { browser } from "wxt/browser";
 import { defineContentScript } from "wxt/utils/define-content-script";
 import "./style.css";
 import {
@@ -22,6 +23,7 @@ import {
 	reviewOf,
 	startIncrementalView,
 } from "../../src/incremental-view.ts";
+import { log } from "../../src/log.ts";
 import { createReviewStore } from "../../src/storage/reviews.ts";
 import { createTickCheck } from "../../src/tick-check.ts";
 import { createBar } from "../../src/ui/bar.ts";
@@ -50,9 +52,15 @@ export default defineContentScript({
 
 		const page = readPage(document, currentUrl());
 		if (!page) {
+			log.info(
+				"Not used here: this page doesn't say which user or merge request it is for.",
+			);
 			delete document.documentElement.dataset.gir;
 			return;
 		}
+		log.info(
+			`Version ${browser.runtime.getManifest().version} on !${page.ref.iid} of project ${page.ref.project}, ${incremental ? "incremental changes" : "GitLab's own page"}.`,
+		);
 		const store = createReviewStore(page.ref);
 		ctx.onInvalidated(store.keepDownloading());
 		const changes = changesUrl(page, currentUrl());
@@ -130,6 +138,9 @@ export default defineContentScript({
 					await (viewed
 						? store.markViewed(path, reviewOf(version))
 						: store.undoViewed(path, version.id));
+					log.info(
+						`Saved a file as ${viewed ? "viewed" : "not viewed"} at version ${version.number}.`,
+					);
 					if (viewed && partial && !explainedPartial) {
 						explainedPartial = true;
 						showToast(

@@ -246,9 +246,12 @@ describe("incremental changes", { timeout: 40_000 }, () => {
 
 		await switchTo(1);
 		page = await openIncremental();
+		const messages: string[] = [];
+		page.on("console", (message) => messages.push(message.text()));
 		await summary(page).getByText("3 files not viewed yet").waitFor();
 		await receive(first);
 		await summary(page).getByText("1 file not viewed yet").waitFor();
+		expect(messages.join("\n")).toContain("took over 2 viewed files");
 		// GitLab writes back the ticks it knew when the page opened.
 		const second = await uploadedAfter(() => tick(page, "c.ts"));
 		await summary(page).getByText("Nothing changed").waitFor();

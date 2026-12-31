@@ -11,6 +11,7 @@ import {
 	FilePath,
 	type MergeRequestRef,
 } from "../domain/types.ts";
+import { log } from "../log.ts";
 import type { DiffsApp } from "./diffs-app.ts";
 
 const TIMEOUT_MS = 30_000;
@@ -38,6 +39,15 @@ const sleep = (ms: number, signal: AbortSignal) =>
 		});
 	});
 
+/** Which request it was, without the parts that name a file. */
+const nameOf = (url: URL) => {
+	const range = ["diff_id", "start_sha"].flatMap((name) => {
+		const value = url.searchParams.get(name);
+		return value ? [`${name}=${value.slice(0, 12)}`] : [];
+	});
+	return [url.pathname, ...range].join(" ");
+};
+
 async function send(
 	url: URL,
 	accept: string,
@@ -55,20 +65,24 @@ async function send(
 			signal.throwIfAborted();
 			const timedOut =
 				error instanceof DOMException && error.name === "TimeoutError";
-			throw new RequestError(
-				timedOut
-					? "GitLab took too long to answer."
-					: "GitLab could not be reached.",
-			);
+			const message = timedOut
+				? "GitLab took too long to answer."
+				: "GitLab could not be reached.";
+			log.warn(`${message} ${nameOf(url)}`, error);
+			throw new RequestError(message);
 		}
 		if (response.ok) return response;
 		const wait = Number(response.headers.get("retry-after"));
 		if (response.status !== 429 || attempt === MAX_ATTEMPTS) {
-			throw new RequestError(
-				`GitLab answered with ${response.status} ${response.statusText}`.trim(),
-				response.status,
+			const message =
+				`GitLab answered with ${response.status} ${response.statusText}`.trim();
+			// It answers 404 for a file without changes, which is one of the things we ask.
+			log[response.status === 404 ? "info" : "warn"](
+				`${message}: ${nameOf(url)}`,
 			);
+			throw new RequestError(message, response.status);
 		}
+		log.info(`GitLab asked to slow down: ${nameOf(url)}`);
 		await sleep((wait > 0 ? wait : 10 * attempt) * 1000, signal);
 	}
 }
@@ -204,7 +218,7 @@ export async function fetchOpenThreads(
 		for (const raw of discussions.data) {
 			const parsed = Discussion.safeParse(raw);
 			if (!parsed.success) {
-				console.warn("Skipped a discussion GitLab sent in an unknown shape.");
+				log.warn("Skipped a discussion GitLab sent in an unknown shape.");
 				continue;
 			}
 			const { notes } = parsed.data;
