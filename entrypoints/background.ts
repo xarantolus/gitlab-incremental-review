@@ -6,7 +6,7 @@ import { log } from "../src/log.ts";
 import {
 	shareExistingProgress,
 	startUploading,
-} from "../src/storage/reviews.ts";
+} from "../src/storage/upload.ts";
 
 export default defineBackground({
 	type: "module",

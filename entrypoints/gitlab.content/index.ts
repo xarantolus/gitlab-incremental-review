@@ -1,6 +1,7 @@
 import { browser } from "wxt/browser";
 import { defineContentScript } from "wxt/utils/define-content-script";
 import "./style.css";
+import { messageOf } from "../../src/errors.ts";
 import {
 	diffList,
 	observeViewed,
@@ -150,9 +151,8 @@ export default defineContentScript({
 						);
 					}
 				} catch (error) {
-					const reason = error instanceof Error ? error.message : String(error);
 					showToast(
-						`Your review progress for ${path} was not saved. ${reason}`,
+						`Your review progress for ${path} was not saved. ${messageOf(error)}`,
 					);
 				}
 				tickCheck.settle(element);

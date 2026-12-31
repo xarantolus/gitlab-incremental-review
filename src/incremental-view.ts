@@ -1,12 +1,10 @@
 import {
+	type ChangedState,
 	type FileState,
 	type Finding,
 	findingKey,
 	type ReviewState,
 	reviewState,
-	ticksForGitlab,
-	ticksWeMissed,
-	versionsTickedInGitlab,
 	versionsToCompare,
 } from "./domain/file-states.ts";
 import { isShorter, type Patches } from "./domain/patches.ts";
@@ -20,6 +18,7 @@ import {
 	type FilePath,
 	type Version,
 } from "./domain/types.ts";
+import { messageOf } from "./errors.ts";
 import {
 	addNote,
 	diffElement,
@@ -34,11 +33,7 @@ import {
 	parseLines,
 	treeRowSelector,
 } from "./gitlab/diff-list.ts";
-import {
-	type DiffsApp,
-	gitlabViewedIds,
-	setGitlabViewedIds,
-} from "./gitlab/diffs-app.ts";
+import type { DiffsApp } from "./gitlab/diffs-app.ts";
 import { DIFF_FILE } from "./gitlab/hooks.ts";
 import type { MergeRequestPage } from "./gitlab/page.ts";
 import {
@@ -49,12 +44,13 @@ import {
 	fetchPatches,
 	RequestError,
 } from "./gitlab/requests.ts";
+import { createGitlabTicks } from "./gitlab-ticks.ts";
 import { log } from "./log.ts";
-import { CLASS, SHOW_TARGET_ATTRIBUTE, setPageState } from "./page-marks.ts";
+import { CLASS, setPageState } from "./page-marks.ts";
 import type { ReviewStore } from "./storage/reviews.ts";
 import { createBar } from "./ui/bar.ts";
-import { button, el, label, link, plural } from "./ui/elements.ts";
-import { describeVersion } from "./ui/version.ts";
+import { button, el } from "./ui/elements.ts";
+import { changesNote, fullDiffNote, threadNote } from "./ui/notes.ts";
 
 const FULL = "full";
 
@@ -67,9 +63,6 @@ const DETAILS_DEADLINE_MS = 10_000;
 /** Which diff of a file should be on screen. */
 const wantedDiff = (state: FileState) =>
 	state.kind === "changed" ? state.since.headSha : FULL;
-
-const messageOf = (error: unknown) =>
-	error instanceof Error ? error.message : String(error);
 
 export type IncrementalView = Readonly<{
 	/** Keeps a file in place although it was just ticked here. */
@@ -94,8 +87,6 @@ export function startIncrementalView(options: {
 	const filesAt = new Map<CommitSha, readonly ChangedFile[]>();
 	const findings = new Map<string, Finding>();
 	const patches = new Map<DiffId, Patches>();
-	/** Ticks taken out of GitLab's storage, which it still shows until the page is opened again. */
-	let removedIds: ReadonlySet<CodeReviewId> = new Set();
 	let isFirstLook = true;
 	let files: readonly ChangedFile[] | undefined;
 	let state: ReviewState | undefined;
@@ -116,52 +107,19 @@ export function startIncrementalView(options: {
 		return found;
 	};
 
+	const ticks = createGitlabTicks({
+		app,
+		store,
+		loadFilesAt,
+		notice: bar.notice,
+		signal,
+	});
+
 	const isUnchanged = (s: FileState) =>
 		s.kind === "unchanged" && !kept.has(s.file.newPath);
 	const needsAnswer = (s: FileState) =>
 		isUnchanged(s) && openThreads.has(s.file.hash);
 	const isHidden = (s: FileState) => isUnchanged(s) && !needsAnswer(s);
-
-	const noteFor = (
-		s: Extract<FileState, { kind: "changed" }>,
-		element: HTMLElement,
-		hiddenLines: number | undefined,
-	): HTMLElement => {
-		const note = el(
-			"div",
-			CLASS.fileNote,
-			label(
-				`Since ${describeVersion(s.since)}`,
-				"Only what changed since you last viewed this file",
-			),
-		);
-		if (hiddenLines) {
-			const name = (action: string) => {
-				toggle.textContent = action;
-				toggle.setAttribute("aria-label", `${action} target branch lines`);
-			};
-			const toggle = button("", () => {
-				const shown = element.toggleAttribute(SHOW_TARGET_ATTRIBUTE);
-				name(shown ? "Hide" : "Show");
-			});
-			name("Show");
-			note.append(
-				label(
-					plural(hiddenLines, "target branch line"),
-					"Changed by updating the target branch, not by the author",
-				),
-				toggle,
-			);
-		} else if (s.rebased && hiddenLines === undefined) {
-			note.append(
-				label(
-					"May include target branch changes",
-					"The target branch was updated since you last viewed this file",
-				),
-			);
-		}
-		return note;
-	};
 
 	/** The lines of a diff, also when GitLab shows it collapsed. */
 	const lengthOf = (element: HTMLElement, file: ChangedFile) => {
@@ -173,7 +131,7 @@ export function startIncrementalView(options: {
 
 	/** The file's whole diff, if that is less to read than the changes since the last look. */
 	const loadShorterDiff = async (
-		s: Extract<FileState, { kind: "changed" }>,
+		s: ChangedState,
 		changes: number | undefined,
 		options: { parallel: boolean; reviewId: CodeReviewId },
 	) => {
@@ -188,17 +146,7 @@ export function startIncrementalView(options: {
 		const parsed = html && parseDiffFile(html, { file: s.file, reviewId });
 		if (!parsed || !isShorter(lengthOf(parsed.element, s.file), changes))
 			return undefined;
-		addNote(
-			parsed.element,
-			el(
-				"div",
-				CLASS.fileNote,
-				label(
-					"Full diff",
-					`Shorter than the changes since ${describeVersion(s.since)}`,
-				),
-			),
-		);
+		addNote(parsed.element, fullDiffNote(s.since));
 		return parsed;
 	};
 
@@ -209,7 +157,7 @@ export function startIncrementalView(options: {
 		failed.delete(hash);
 		element.dataset.girPending = wanted;
 		try {
-			const viewedIds = gitlabViewedIds(app, localStorage).union(removedIds);
+			const viewedIds = ticks.shownIds();
 			const source = s.kind === "changed" ? s.change : s.file;
 			const parallel = isParallel(element);
 			const html = await fetchDiffFile(
@@ -236,7 +184,7 @@ export function startIncrementalView(options: {
 				const hiddenLines = s.findTargetLines
 					? markTargetLines(parsed.element, s.findTargetLines)
 					: undefined;
-				addNote(parsed.element, noteFor(s, parsed.element, hiddenLines));
+				addNote(parsed.element, changesNote(s, parsed.element, hiddenLines));
 				const length = lengthOf(parsed.element, s.change);
 				const changes = length && length - (hiddenLines ?? 0);
 				parsed =
@@ -269,15 +217,7 @@ export function startIncrementalView(options: {
 		}
 		if (present) return;
 		const count = openThreads.get(s.file.hash) ?? 0;
-		const note = el(
-			"div",
-			CLASS.fileNote,
-			label("Unchanged", "No changes since you last viewed this file"),
-			// GitLab leaves threads on lines that are gone out of the diff, but never out of Overview.
-			link(plural(count, "open thread"), page.mrPath),
-		);
-		note.classList.add(CLASS.threadNote);
-		addNote(element, note);
+		addNote(element, threadNote(count, page.mrPath));
 	};
 
 	const applyToPage = () => {
@@ -331,114 +271,6 @@ ${each(treeRowSelector)}{opacity:0.4;pointer-events:none}`
 				showSummary();
 			},
 		});
-	};
-
-	/** Leaves out files that were unticked in another browser while GitLab still has the tick here. */
-	const withoutUnticked = async (ticks: ReadonlyMap<FilePath, Version>) => {
-		if (!(await store.hasOutdatedTicks())) return ticks;
-		const { unticked } = await store.load();
-		return new Map([...ticks].filter(([path]) => !unticked.has(path)));
-	};
-
-	/** Takes over ticks GitLab knows about and we don't, such as those from before the installation. */
-	const importGitlabTicks = async (latestFiles: readonly ChangedFile[]) => {
-		const viewedIds = gitlabViewedIds(app, localStorage);
-		const { logs } = await store.load();
-		const versions = [{ version: latest, files: latestFiles }];
-		const searchOlder = viewedIds.size > 0 && !(await store.isImported());
-		let complete = true;
-		if (searchOlder) {
-			try {
-				const older = app.versions.slice(1).map(async (version) => ({
-					version,
-					files: await loadFilesAt(version),
-				}));
-				versions.push(...(await Promise.all(older)));
-			} catch (error) {
-				signal.throwIfAborted();
-				complete = false;
-				bar.notice(
-					`Files you viewed before using this extension may be shown in full. Reload to try again. ${messageOf(error)}`,
-				);
-			}
-		}
-		const ticked = await withoutUnticked(
-			versionsTickedInGitlab({ versions, viewedIds, logs }),
-		);
-		if (ticked.size > 0) {
-			log.info(`Taking over ${ticked.size} files ticked in GitLab.`);
-			await store.importTicks(ticked);
-		}
-		if (complete) await store.setImported();
-	};
-
-	/** Accepts ticks on the present content of files that we didn't see being made. */
-	const importMissedTicks = async (current: ReviewState): Promise<boolean> => {
-		const viewedIds = gitlabViewedIds(app, localStorage);
-		const inQuestion = current.files.filter(
-			(s) => s.kind === "changed" && viewedIds.has(s.file.codeReviewId),
-		);
-		if (inQuestion.length === 0) return false;
-		const { logs } = await store.load();
-		const recordedShas = (s: FileState) => {
-			const oldPath = s.kind === "changed" ? s.change.oldPath : s.file.newPath;
-			const log = logs.get(s.file.newPath) ?? logs.get(oldPath) ?? [];
-			return log.map((review) => review.headSha);
-		};
-		const needed = new Set(inQuestion.flatMap(recordedShas));
-		const idsAt = new Map<CommitSha, readonly CodeReviewId[]>();
-		try {
-			await Promise.all(
-				app.versions
-					.filter((v) => needed.has(v.headSha))
-					.map(async (v) => {
-						const then = await loadFilesAt(v);
-						idsAt.set(
-							v.headSha,
-							then.map((f) => f.codeReviewId),
-						);
-					}),
-			);
-		} catch (error) {
-			signal.throwIfAborted();
-			bar.notice(
-				`Some files you ticked in GitLab may be shown again. Reload to try again. ${messageOf(error)}`,
-			);
-			return false;
-		}
-		const found = ticksWeMissed({
-			state: current,
-			viewedIds,
-			recordedIds: (s) => {
-				const shas = recordedShas(s);
-				if (!shas.every((sha) => idsAt.has(sha))) return undefined;
-				return new Set(shas.flatMap((sha) => idsAt.get(sha) ?? []));
-			},
-		});
-		const missed = await withoutUnticked(
-			new Map(found.map((path) => [path, latest])),
-		);
-		if (missed.size === 0) return false;
-		log.info(`Taking over ${missed.size} later ticks from GitLab.`);
-		await store.importTicks(missed);
-		return true;
-	};
-
-	/**
-	 * Brings GitLab's ticks in line with progress from another browser. A tick on this page makes GitLab
-	 * write its old ones again, so this is repeated until a page opens with the right ones.
-	 */
-	const updateGitlabTicks = async () => {
-		if (!state || !(await store.hasOutdatedTicks())) return;
-		const { unticked } = await store.load();
-		const present = gitlabViewedIds(app, localStorage);
-		const wanted = ticksForGitlab(state, present, unticked);
-		removedIds = removedIds.union(present.difference(wanted));
-		const differences = wanted.symmetricDifference(present).size;
-		if (differences > 0) {
-			log.info(`Corrected ${differences} of GitLab's own Viewed ticks.`);
-			setGitlabViewedIds(app, localStorage, wanted);
-		} else if (isFirstLook) await store.setTicksUpToDate();
 	};
 
 	const checkPage = (final: boolean) => {
@@ -563,9 +395,9 @@ ${each(treeRowSelector)}{opacity:0.4;pointer-events:none}`
 			return { result: evaluate(), unreadable };
 		};
 
-		if (!state) await importGitlabTicks(files);
+		if (!state) await ticks.importAll(files);
 		let { result, unreadable } = await decide();
-		if (!state && (await importMissedTicks(result)))
+		if (!state && (await ticks.importMissed(result)))
 			({ result, unreadable } = await decide());
 		state = result;
 		if (unreadable.length) {
@@ -603,7 +435,7 @@ ${each(treeRowSelector)}{opacity:0.4;pointer-events:none}`
 					`Files at version ${latest.number}: ${counts.join(", ") || "none"}.`,
 				);
 			}
-			await updateGitlabTicks();
+			if (state) await ticks.update(state, isFirstLook);
 			isFirstLook = false;
 			setPageState("ready");
 		})()

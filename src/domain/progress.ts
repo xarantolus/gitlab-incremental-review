@@ -21,7 +21,8 @@ export type FileProgress = Readonly<{
 export type Progress = ReadonlyMap<FilePath, FileProgress>;
 
 export const lastReview = (log: ReviewLog) => log.at(-1) ?? log[0];
-const viewedTime = (log: ReviewLog) => Date.parse(lastReview(log).viewedAt);
+export const viewedTime = (log: ReviewLog) =>
+	Date.parse(lastReview(log).viewedAt);
 
 /** `unticked` holds when files were last unticked. */
 export function progressOf(

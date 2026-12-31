@@ -7,11 +7,11 @@ import {
 	ProjectId,
 	UserId,
 } from "../../src/domain/types.ts";
+import { createReviewStore } from "../../src/storage/reviews.ts";
 import {
-	createReviewStore,
 	shareExistingProgress,
 	startUploading,
-} from "../../src/storage/reviews.ts";
+} from "../../src/storage/upload.ts";
 import { path, sha, version } from "./support.ts";
 
 // Progress people already have is stored like this, so a change here needs a migration.

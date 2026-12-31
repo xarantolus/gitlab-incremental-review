@@ -38,6 +38,8 @@ export type FileState = Readonly<{ file: ChangedFile }> &
 		| Readonly<{ kind: "viewed-version-gone" }>
 	);
 
+export type ChangedState = Extract<FileState, { kind: "changed" }>;
+
 export type ReviewState = Readonly<{
 	files: readonly FileState[];
 	/**

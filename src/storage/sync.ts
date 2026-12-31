@@ -2,7 +2,8 @@ import { browser } from "wxt/browser";
 import { z } from "zod/mini";
 import type { FileProgress, Progress } from "../domain/progress.ts";
 import { CommitSha, DiffId, FilePath } from "../domain/types.ts";
-import { type MrKey, mrKeyOfSynced, syncedKey } from "./keys.ts";
+import { log as logger } from "../log.ts";
+import { describeMr, type MrKey, mrKeyOfSynced, syncedKey } from "./keys.ts";
 
 /** The browser's limits are 8,192 bytes per item, 102,400 bytes and 512 items in total. */
 const PART_LENGTH = 7500;
@@ -51,6 +52,9 @@ const DataV2 = z.strictObject({
 	unticked: z.array(z.tuple([FilePath, Time])),
 });
 type DataV2 = z.infer<typeof DataV2>;
+
+export const logSync = (mrKey: MrKey, message: string) =>
+	logger.info(`Sync of ${describeMr(mrKey)}: ${message}`);
 
 export type SyncedProgress =
 	| Readonly<{ kind: "none" }>

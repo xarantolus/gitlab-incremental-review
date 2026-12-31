@@ -7,11 +7,11 @@ import {
 	ProjectId,
 	UserId,
 } from "../../src/domain/types.ts";
+import { createReviewStore } from "../../src/storage/reviews.ts";
 import {
-	createReviewStore,
 	shareExistingProgress,
 	startUploading,
-} from "../../src/storage/reviews.ts";
+} from "../../src/storage/upload.ts";
 import { path, review, version } from "./support.ts";
 
 const mr = (iid = 3) => ({

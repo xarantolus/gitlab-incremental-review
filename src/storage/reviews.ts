@@ -2,49 +2,31 @@ import { browser } from "wxt/browser";
 import { z } from "zod/mini";
 import {
 	changesFor,
-	isSame,
 	lastReview,
 	merge,
 	progressOf,
+	viewedTime,
 } from "../domain/progress.ts";
-import {
-	CommitSha,
+import type {
 	DiffId,
-	type FilePath,
-	type MergeRequestRef,
-	type Review,
-	type ReviewLog,
-	type ReviewLogs,
-	type Version,
+	FilePath,
+	MergeRequestRef,
+	Review,
+	ReviewLog,
+	ReviewLogs,
+	Version,
 } from "../domain/types.ts";
 import { log as logger } from "../log.ts";
 import {
-	describeMr,
-	EXISTING_SHARED_KEY,
 	fileKey,
 	importedKey,
-	type MrKey,
 	mrKeyOf,
 	mrKeyOfSynced,
 	outdatedTicksKey,
 	parseFileKey,
 } from "./keys.ts";
-import { readSynced, writeSynced } from "./sync.ts";
-
-const StoredReview = z.strictObject({
-	headSha: CommitSha,
-	diffId: DiffId,
-	viewedAt: z.iso.datetime(),
-});
-
-const StoredLog = z.strictObject({
-	v: z.literal(1),
-	reviews: z.tuple([StoredReview], StoredReview),
-});
-
-export class UnreadableRecordError extends Error {
-	override readonly name = "UnreadableRecordError";
-}
+import { logRecord, readLocal, readLog } from "./local.ts";
+import { logSync, readSynced } from "./sync.ts";
 
 export type StoredReviews = Readonly<{
 	logs: ReviewLogs;
@@ -54,134 +36,8 @@ export type StoredReviews = Readonly<{
 	unticked: ReadonlySet<FilePath>;
 }>;
 
-/** Chromium allows 120 writes to its sync storage per minute. */
-const MAX_FIRST_UPLOADS = 100;
-
 /** GitLab doesn't say when its ticks were made, so they never win over a click we know of. */
 const UNKNOWN_TIME = new Date(0).toISOString();
-
-const viewedTime = (log: ReviewLog) => Date.parse(lastReview(log).viewedAt);
-
-async function readLocal(mrKey: MrKey) {
-	const logs = new Map<FilePath, ReviewLog>();
-	const unreadable: FilePath[] = [];
-	const unticked = new Map<FilePath, number>();
-	// Firefox before 143 can't list keys alone, so everything is read there.
-	const keys =
-		"getKeys" in browser.storage.local
-			? (await browser.storage.local.getKeys()).filter(
-					(key) => parseFileKey(key)?.mrKey === mrKey,
-				)
-			: null;
-	for (const [key, raw] of Object.entries(
-		await browser.storage.local.get(keys),
-	)) {
-		const file = parseFileKey(key);
-		if (file?.mrKey !== mrKey) continue;
-		const { record, path } = file;
-		switch (record) {
-			case "unticked": {
-				const time = z.int().safeParse(raw).data;
-				if (time) unticked.set(path, time);
-				break;
-			}
-			case "reviews": {
-				const parsed = StoredLog.safeParse(raw);
-				if (parsed.success) logs.set(path, parsed.data.reviews);
-				else unreadable.push(path);
-				break;
-			}
-			default:
-				record satisfies never;
-		}
-	}
-	return { logs, unreadable, unticked };
-}
-
-const logSync = (mrKey: MrKey, message: string) =>
-	logger.info(`Sync of ${describeMr(mrKey)}: ${message}`);
-
-/**
- * Adds this browser's progress to what is synced. `isOwnChange` tells a click here from data that
- * arrived, which may still be missing parts.
- */
-async function upload(mrKey: MrKey, isOwnChange: boolean): Promise<void> {
-	const synced = await readSynced(mrKey);
-	if (synced.kind === "unreadable") {
-		logSync(mrKey, "not uploaded, because the synced progress can't be read.");
-		return;
-	}
-	if (synced.kind === "incomplete" && !isOwnChange) return;
-	const { logs, unticked } = await readLocal(mrKey);
-	const theirs = synced.kind === "ready" ? synced.progress : new Map();
-	const merged = merge(progressOf(logs, unticked), theirs);
-	if (isSame(merged, theirs)) return;
-	const written = await writeSynced(mrKey, merged);
-	logSync(
-		mrKey,
-		written
-			? `handed over to the browser's sync (files: ${merged.size}).`
-			: "not uploaded, because newer merge requests take up all the space.",
-	);
-}
-
-/** Uploads progress from before there was sync without opening each merge request; once per browser. */
-export async function shareExistingProgress(): Promise<void> {
-	const all = await browser.storage.local.get(null);
-	if (all[EXISTING_SHARED_KEY] === true) return;
-	const lastViewed = new Map<MrKey, number>();
-	for (const [key, raw] of Object.entries(all)) {
-		const mrKey = parseFileKey(key)?.mrKey;
-		const log = StoredLog.safeParse(raw).data?.reviews;
-		if (mrKey && log)
-			lastViewed.set(
-				mrKey,
-				Math.max(lastViewed.get(mrKey) ?? 0, viewedTime(log)),
-			);
-	}
-	const newest = [...lastViewed]
-		.sort(([, a], [, b]) => b - a)
-		.slice(0, MAX_FIRST_UPLOADS);
-	for (const [mrKey] of newest) await upload(mrKey, true);
-	await browser.storage.local.set({ [EXISTING_SHARED_KEY]: true });
-}
-
-/**
- * Keeps the browser's sync storage up to date; for the background. A sync can overwrite what we added
- * before the other browser saw it, so its changes are checked as well as our own.
- */
-export function startUploading(): void {
-	const waiting = new Map<MrKey, boolean>();
-	const add = (mrKey: MrKey, isOwnChange: boolean) =>
-		waiting.set(mrKey, isOwnChange || waiting.get(mrKey) === true);
-	let running = false;
-	const run = async () => {
-		if (running) return;
-		running = true;
-		for (const [mrKey, isOwnChange] of waiting) {
-			waiting.delete(mrKey);
-			await upload(mrKey, isOwnChange).catch((error: unknown) =>
-				logger.warn("Review progress could not be synced.", error),
-			);
-		}
-		running = false;
-	};
-	browser.storage.local.onChanged.addListener((changes) => {
-		for (const key of Object.keys(changes)) {
-			const mrKey = parseFileKey(key)?.mrKey;
-			if (mrKey) add(mrKey, true);
-		}
-		void run();
-	});
-	browser.storage.sync.onChanged.addListener((changes) => {
-		for (const [key, { newValue }] of Object.entries(changes)) {
-			const mrKey = mrKeyOfSynced(key);
-			// Without a value it was dropped to make room.
-			if (mrKey && newValue) add(mrKey, false);
-		}
-		void run();
-	});
-}
 
 export type ReviewStore = ReturnType<typeof createReviewStore>;
 
@@ -192,16 +48,6 @@ export function createReviewStore(mr: MergeRequestRef) {
 	const keyOf = (path: FilePath) => fileKey("reviews", mrKey, path);
 	const untickedKeyOf = (path: FilePath) => fileKey("unticked", mrKey, path);
 	let queue: Promise<unknown> = Promise.resolve();
-
-	const readLog = async (path: FilePath): Promise<ReviewLog | undefined> => {
-		const key = keyOf(path);
-		const raw = (await browser.storage.local.get(key))[key];
-		if (raw === undefined) return undefined;
-		const parsed = StoredLog.safeParse(raw);
-		if (!parsed.success)
-			throw new UnreadableRecordError(`Unreadable review record for ${path}`);
-		return parsed.data.reviews;
-	};
 
 	// Writes of one tab run in order, so a quick tick and untick can't overtake each other.
 	const enqueue = (write: () => Promise<void>): Promise<void> => {
@@ -240,7 +86,7 @@ export function createReviewStore(mr: MergeRequestRef) {
 			await browser.storage.local.set({
 				...Object.fromEntries(
 					changes.flatMap(({ path, log, untickedAt }) => [
-						...(log ? [[keyOf(path), { v: 1, reviews: log }]] : []),
+						...(log ? [[keyOf(path), logRecord(log)]] : []),
 						...(untickedAt ? [[untickedKeyOf(path), untickedAt]] : []),
 					]),
 				),
@@ -285,13 +131,13 @@ export function createReviewStore(mr: MergeRequestRef) {
 			{ headSha, id }: Pick<Version, "headSha" | "id">,
 		): Promise<void> {
 			return enqueue(async () => {
-				const log = await readLog(path);
+				const log = await readLog(mrKey, path);
 				// A tick on an older version's page must not bring back what was viewed since.
 				if (log && lastReview(log).diffId >= id) return;
 				const viewedAt = new Date(await nextTime(path, log)).toISOString();
 				const review: Review = { headSha, diffId: id, viewedAt };
 				await browser.storage.local.set({
-					[keyOf(path)]: { v: 1, reviews: [...(log ?? []), review] },
+					[keyOf(path)]: logRecord([...(log ?? []), review]),
 				});
 			});
 		},
@@ -308,7 +154,7 @@ export function createReviewStore(mr: MergeRequestRef) {
 					if (log && lastReview(log).diffId >= id) return [];
 					const viewedAt = log ? lastReview(log).viewedAt : UNKNOWN_TIME;
 					const review: Review = { headSha, diffId: id, viewedAt };
-					return [[keyOf(path), { v: 1, reviews: [...(log ?? []), review] }]];
+					return [[keyOf(path), logRecord([...(log ?? []), review])]];
 				});
 				await browser.storage.local.set(Object.fromEntries(records));
 			});
@@ -320,12 +166,12 @@ export function createReviewStore(mr: MergeRequestRef) {
 		 */
 		undoViewed(path: FilePath, displayed: DiffId): Promise<void> {
 			return enqueue(async () => {
-				const log = await readLog(path);
+				const log = await readLog(mrKey, path);
 				if (!log || lastReview(log).diffId > displayed) return;
 				const reviews = log.slice(0, -1);
 				await browser.storage.local.set({
 					[untickedKeyOf(path)]: await nextTime(path, log),
-					...(reviews.length > 0 ? { [keyOf(path)]: { v: 1, reviews } } : {}),
+					...(reviews.length > 0 ? { [keyOf(path)]: logRecord(reviews) } : {}),
 				});
 				if (reviews.length === 0)
 					await browser.storage.local.remove(keyOf(path));
