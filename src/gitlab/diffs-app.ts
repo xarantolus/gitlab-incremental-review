@@ -73,17 +73,28 @@ export const isPartialView = (url: URL) =>
 
 const StoredIds = z.array(z.string());
 
+const storageKey = (app: DiffsApp) => `code-review-${app.mrPath}`;
+
 /** Ids of the file contents ticked as Viewed in GitLab itself. */
 export function gitlabViewedIds(
 	app: DiffsApp,
 	storage: Storage,
 ): ReadonlySet<string> {
 	try {
-		const raw = storage.getItem(`code-review-${app.mrPath}`);
+		const raw = storage.getItem(storageKey(app));
 		return new Set(
 			raw ? (StoredIds.safeParse(JSON.parse(raw)).data ?? []) : [],
 		);
 	} catch {
 		return new Set();
 	}
+}
+
+/** GitLab reads these when a page opens, and overwrites them with what it read on each tick. */
+export function setGitlabViewedIds(
+	app: DiffsApp,
+	storage: Storage,
+	ids: ReadonlySet<string>,
+): void {
+	storage.setItem(storageKey(app), JSON.stringify([...ids]));
 }

@@ -198,3 +198,18 @@ export function ticksWeMissed(input: {
 		return recorded && !recorded.has(id) ? [s.file.newPath] : [];
 	});
 }
+
+/** GitLab's ticks as they should be after progress came from another browser. */
+export function ticksForGitlab(
+	state: ReviewState,
+	viewedIds: ReadonlySet<string>,
+	outdated: "added" | "replaced",
+): ReadonlySet<string> {
+	const ids = new Set(viewedIds);
+	for (const s of state.files) {
+		if (s.kind === "unchanged" && !s.onlyByTarget) ids.add(s.file.codeReviewId);
+		else if (s.kind !== "unchanged" && outdated === "replaced")
+			ids.delete(s.file.codeReviewId);
+	}
+	return ids;
+}

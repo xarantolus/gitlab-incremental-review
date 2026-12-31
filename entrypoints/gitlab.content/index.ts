@@ -54,6 +54,7 @@ export default defineContentScript({
 			return;
 		}
 		const store = createReviewStore(page.ref);
+		ctx.onInvalidated(store.keepDownloading());
 		const changes = changesUrl(page, currentUrl());
 
 		const updateTabs = keepTabs(

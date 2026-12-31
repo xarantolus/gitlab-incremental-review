@@ -213,6 +213,72 @@ describe("incremental changes", { timeout: 40_000 }, () => {
 		await file(page, "a.ts").getByText("only new: a2").waitFor();
 	});
 
+	it("continues with the progress of another browser", async () => {
+		const worker = async () =>
+			context.serviceWorkers()[0] ?? context.waitForEvent("serviceworker");
+		const synced = async (): Promise<Record<string, unknown>> =>
+			(await worker()).evaluate("chrome.storage.sync.get(null)");
+		/** Does what the browser's sync does: carries the items over. */
+		const receive = async (items: Record<string, unknown>) =>
+			(await worker()).evaluate(
+				`chrome.storage.sync.set(${JSON.stringify(items)})`,
+			);
+		const uploadedAfter = async (act: () => Promise<void>) => {
+			const before = JSON.stringify(await synced());
+			await act();
+			await expect
+				.poll(async () => JSON.stringify(await synced()), { timeout: 5000 })
+				.not.toBe(before);
+			return synced();
+		};
+		const profiles = [profile, await newProfile()];
+		const switchTo = async (index: number) => {
+			await context.close();
+			profile = profiles[index] ?? profile;
+			await launch();
+		};
+
+		gitlab.push({ "a.ts": "a1", "b.ts": "b1", "c.ts": "c1" });
+		let page = await openIncremental();
+		await summary(page).getByText("3 files not viewed yet").waitFor();
+		await uploadedAfter(() => tick(page, "a.ts"));
+		const first = await uploadedAfter(() => tick(page, "b.ts"));
+
+		await switchTo(1);
+		page = await openIncremental();
+		await summary(page).getByText("3 files not viewed yet").waitFor();
+		await receive(first);
+		await summary(page).getByText("1 file not viewed yet").waitFor();
+		// GitLab writes back the ticks it knew when the page opened.
+		const second = await uploadedAfter(() => tick(page, "c.ts"));
+		await summary(page).getByText("Nothing changed").waitFor();
+		await page.goto(gitlab.changesUrl);
+		await file(page, "c.ts").waitFor();
+		for (const name of ["a.ts", "b.ts", "c.ts"])
+			expect(await viewedInChanges(page, name)).toBe(true);
+
+		await uploadedAfter(() => tick(page, "a.ts"));
+		const third = await synced();
+
+		await switchTo(0);
+		page = await openIncremental();
+		await summary(page).getByText("1 file not viewed yet").waitFor();
+		await receive(second);
+		await summary(page).getByText("Nothing changed").waitFor();
+		await receive(third);
+		await summary(page).getByText("1 file not viewed yet").waitFor();
+		await file(page, "a.ts").waitFor();
+		// The tick this browser's GitLab still had must not bring the file back.
+		await reload(page);
+		await summary(page).getByText("1 file not viewed yet").waitFor();
+		await reload(page);
+		await summary(page).getByText("1 file not viewed yet").waitFor();
+		await page.goto(gitlab.changesUrl);
+		await file(page, "c.ts").waitFor();
+		expect(await viewedInChanges(page, "a.ts")).toBe(false);
+		expect(await viewedInChanges(page, "b.ts")).toBe(true);
+	});
+
 	it("doesn't ask again about files ticked commit by commit", async () => {
 		await reviewedOnce();
 		const page = await context.newPage();

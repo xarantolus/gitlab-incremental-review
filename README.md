@@ -13,6 +13,7 @@ GitLab Incremental Review is an unofficial browser extension for Chromium-based 
 - Works on gitlab.com and self-hosted instances, with separate progress for each
 - Files you had ticked as viewed before installing the extension are taken over
 - Several tabs on the same merge request stay in sync
+- Progress follows you to your other computers through the browser's own sync
 
 ### Screenshots
 
@@ -37,15 +38,25 @@ gitlab.com works right away. For any other instance, open it, right-click the ex
 
 The instance needs GitLab's new Changes page ("rapid diffs"). Without it, the tab says so and links to the normal Changes tab.
 
+### Sync between computers
+
+The extension uses the browser's own sync and has no setting for it. Without it, progress simply stays on the computer.
+
+- **Firefox:** sign in to the same Mozilla account on both computers and keep "Add-ons" selected in the sync settings. Firefox syncs about every 10 minutes, or when you choose "Sync now".
+- **Chrome:** sign in to the same Google account on both computers with sync turned on for extensions. Unpack the extension to the same folder path on both, because Chrome derives its identity from that path.
+
+If you reviewed the same merge request on both before they synced, the one where you last ticked or unticked a file wins as a whole. Firefox and Chrome don't sync with each other. Browsers allow little space for this, so the merge requests you reviewed longest ago stop being synced when it runs out; each computer keeps its own progress.
+
 ### How it works
 
 - Ticking "Viewed", in either tab, remembers the version on your screen. Unticking goes back to the version you had viewed before.
 - GitLab computes and renders the diffs; the extension only picks the version each file starts from.
-- Progress is stored in the extension. Nothing is sent anywhere except to the GitLab instance you're looking at.
+- Progress is stored in the extension. The extension itself only talks to the GitLab instance you're looking at. If browser sync is on, the browser also stores the instance's address, project and merge request numbers, file paths and viewed versions in your browser account.
 
 ### Limitations
 
-- Progress isn't synced between computers, and removing the extension deletes it.
+- Removing the extension deletes the progress on that computer.
+- After progress arrives from another computer, GitLab's own Viewed ticks are updated when you open the Incremental changes tab, and show after the next page load.
 - After a rebase or a merge from the target branch, files that only the target branch changed are hidden. If the author changed a file as well, the target branch's lines in it are hidden behind a button. Lines that touch the author's stay visible, and if GitLab doesn't provide what is needed to tell them apart, the file says so.
 - A comment on a line that only exists in an older version shows up in Overview, but not in Changes, because that diff doesn't contain the line.
 - The file count and the `+`/`-` totals at the top are GitLab's, for the whole merge request.

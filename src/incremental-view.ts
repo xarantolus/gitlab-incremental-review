@@ -4,6 +4,7 @@ import {
 	findingKey,
 	type ReviewState,
 	reviewState,
+	ticksForGitlab,
 	ticksWeMissed,
 	versionsTickedInGitlab,
 	versionsToCompare,
@@ -23,7 +24,11 @@ import {
 	parseDiffFile,
 	parseLines,
 } from "./gitlab/diff-list.ts";
-import { type DiffsApp, gitlabViewedIds } from "./gitlab/diffs-app.ts";
+import {
+	type DiffsApp,
+	gitlabViewedIds,
+	setGitlabViewedIds,
+} from "./gitlab/diffs-app.ts";
 import type { MergeRequestPage } from "./gitlab/page.ts";
 import {
 	fetchChangedFiles,
@@ -75,6 +80,9 @@ export function startIncrementalView(options: {
 	const filesAt = new Map<Version["headSha"], readonly ChangedFile[]>();
 	const findings = new Map<string, Finding>();
 	const patches = new Map<DiffId, Patches>();
+	/** Ticks taken out of GitLab's storage, which it still shows until the page is opened again. */
+	let removedIds: ReadonlySet<string> = new Set();
+	let isFirstLook = true;
 	let files: readonly ChangedFile[] | undefined;
 	let state: ReviewState | undefined;
 	let openThreads: ReadonlyMap<FileHash, number> = new Map();
@@ -178,7 +186,7 @@ export function startIncrementalView(options: {
 		failed.delete(hash);
 		element.dataset.girPending = wanted;
 		try {
-			const viewedIds = gitlabViewedIds(app, localStorage);
+			const viewedIds = gitlabViewedIds(app, localStorage).union(removedIds);
 			const source = s.kind === "changed" ? s.change : s.file;
 			const parallel = isParallel(element);
 			const html = await fetchDiffFile(
@@ -328,7 +336,7 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 			logs,
 		})) {
 			if (!unreadable.includes(path))
-				await store.markViewed(path, reviewOf(version));
+				await store.markViewed(path, reviewOf(version), { takenOver: true });
 		}
 		if (complete) await store.setImported();
 	};
@@ -376,8 +384,24 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 				return new Set(shas.flatMap((sha) => idsAt.get(sha) ?? []));
 			},
 		});
-		for (const path of missed) await store.markViewed(path, reviewOf(latest));
+		for (const path of missed)
+			await store.markViewed(path, reviewOf(latest), { takenOver: true });
 		return missed.length > 0;
+	};
+
+	/**
+	 * Brings GitLab's ticks in line with progress from another browser. A tick on this page makes GitLab
+	 * write its old ones again, so this is repeated until a page opens with the right ones.
+	 */
+	const updateGitlabTicks = async () => {
+		const outdated = await store.outdatedTicks();
+		if (!state || !outdated) return;
+		const present = gitlabViewedIds(app, localStorage);
+		const wanted = ticksForGitlab(state, present, outdated);
+		removedIds = removedIds.union(present.difference(wanted));
+		if (wanted.symmetricDifference(present).size > 0)
+			setGitlabViewedIds(app, localStorage, wanted);
+		else if (isFirstLook) await store.setTicksUpToDate();
 	};
 
 	const checkPage = (final: boolean) => {
@@ -502,9 +526,10 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 			return { result: evaluate(), unreadable };
 		};
 
-		if (!state) await importGitlabTicks(files);
+		const canImport = !state && (await store.outdatedTicks()) !== "replaced";
+		if (canImport) await importGitlabTicks(files);
 		let { result, unreadable } = await decide();
-		if (!state && (await importMissedTicks(result)))
+		if (canImport && (await importMissedTicks(result)))
 			({ result, unreadable } = await decide());
 		state = result;
 		if (unreadable.length) {
@@ -533,6 +558,8 @@ ${each((hash) => `[data-file-row="${hash}"]`)}{opacity:0.4;pointer-events:none}`
 			applyToPage();
 			showSummary();
 			checkPage(false);
+			await updateGitlabTicks();
+			isFirstLook = false;
 			document.documentElement.dataset.gir = "ready";
 		})()
 			.catch((error: unknown) => {
