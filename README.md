@@ -27,10 +27,8 @@ This extension is significantly vibe-coded / created using LLMs. Most of its cod
 
 ### Installation & updates
 
-The extension isn't in any browser store, so it doesn't update itself. You can watch this repository to get notified for releases.
-
-- **Chrome, Chromium, Brave, Edge:** [download `gitlab-incremental-review-chrome.zip`](../../releases/latest/download/gitlab-incremental-review-chrome.zip) and unpack it to a folder you keep. Open `chrome://extensions`, turn on "Developer mode", choose "Load unpacked" and pick that folder. To update, replace the folder's contents and press the reload button on the extension's card. Don't remove the extension, as that deletes your review progress.
-- **Firefox:** [download `gitlab-incremental-review-firefox.zip`](../../releases/latest/download/gitlab-incremental-review-firefox.zip), open `about:debugging#/runtime/this-firefox`, choose "Load Temporary Add-on" and pick the file. The package is unsigned, so Firefox removes it when it closes.
+- **Firefox:** [install it from Mozilla's add-on site](https://addons.mozilla.org/firefox/addon/gitlab-incremental-review/). Firefox keeps it up to date.
+- **Chrome, Chromium, Brave, Edge:** [download `gitlab-incremental-review-chrome.zip`](../../releases/latest/download/gitlab-incremental-review-chrome.zip) and unpack it to a folder you keep. Open `chrome://extensions`, turn on "Developer mode", choose "Load unpacked" and pick that folder. It doesn't update itself; you can watch this repository to get notified for releases. To update, replace the folder's contents and press the reload button on the extension's card. Don't remove the extension, as that deletes your review progress.
 
 ### Self-hosted GitLab
 
@@ -80,9 +78,13 @@ npm run zip:firefox  # package for Firefox
 
 `CHROMIUM_PATH` and `FIREFOX_PATH` override the browsers used by the tests.
 
-To release, raise the version with `npm version <version> --no-git-tag-version`, commit and push to `main`. GitHub Actions tests it, creates the tag and publishes the packages.
+To release, raise the version with `npm version <version> --no-git-tag-version`, commit and push to `main`. GitHub Actions tests it, creates the tag, publishes the packages and submits the Firefox package to Mozilla with the listing in `store/firefox.json`. For that, the repository needs the secrets `FIREFOX_JWT_ISSUER` and `FIREFOX_JWT_SECRET` with your [API keys](https://addons.mozilla.org/developers/addon/api/key/).
 
-To submit that version to Mozilla, copy `.env.submit.example` to `.env.submit`, fill in your [API keys](https://addons.mozilla.org/developers/addon/api/key/) and run `npm run submit:firefox`. With `-- --dry-run` it only checks the keys.
+To check the keys locally, copy `.env.submit.example` to `.env.submit`, fill them in and run `npm run submit:firefox -- --dry-run`.
+
+### License
+
+[MIT](LICENSE)
 
 ### Trademark
 

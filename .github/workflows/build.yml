@@ -80,6 +80,8 @@ jobs:
         with:
           name: packages
           path: .output/*.zip
+          # .output itself counts as hidden.
+          include-hidden-files: true
           if-no-files-found: error
           retention-days: 30
 
@@ -121,3 +123,36 @@ jobs:
           name: v${{ needs.build.outputs.version }}
           body_path: ${{ runner.temp }}/release-notes.md
           fail_on_unmatched_files: true
+
+  submit:
+    name: Submit to Mozilla
+    needs: publish
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install packages
+        run: npm ci
+
+      - name: Download the packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: packages
+          path: .output
+
+      - name: Submit the Firefox package
+        run: npm run submit:firefox
+        env:
+          FIREFOX_JWT_ISSUER: ${{ secrets.FIREFOX_JWT_ISSUER }}
+          FIREFOX_JWT_SECRET: ${{ secrets.FIREFOX_JWT_SECRET }}
