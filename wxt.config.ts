@@ -2,6 +2,8 @@ import { defineConfig } from "wxt";
 
 export default defineConfig({
 	imports: false,
+	// Readable for store reviewers and anyone inspecting the extension.
+	vite: () => ({ build: { minify: false, cssMinify: false } }),
 	// Without the version, so the README can link to the latest release's files.
 	zip: {
 		artifactTemplate: "{{name}}-{{browser}}.zip",
