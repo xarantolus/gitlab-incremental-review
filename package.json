@@ -18,7 +18,7 @@
 		"format": "biome check --write .",
 		"gate": "npm run lint && npm run compile && npm test && npm run build && npm run build:firefox",
 		"test:e2e": "npm run build && npm run build:firefox && vitest run tests/e2e",
-		"submit:firefox": "npm run zip:firefox && wxt submit --firefox-zip .output/gitlab-incremental-review-firefox.zip --firefox-sources-zip .output/gitlab-incremental-review-sources.zip --firefox-extension-id gitlab-incremental-review@extension --firefox-compatibility firefox"
+		"submit:firefox": "wxt submit --firefox-zip .output/gitlab-incremental-review-firefox.zip --firefox-sources-zip .output/gitlab-incremental-review-sources.zip --firefox-extension-id gitlab-incremental-review@extension --firefox-channel listed --firefox-compatibility firefox --firefox-amo-metadata-file store/firefox.json"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "^2.6.12",
@@ -35,5 +35,6 @@
 		"webext-dynamic-content-scripts": "^10.0.5",
 		"webext-permission-toggle": "^7.1.1",
 		"zod": "^4.6.7"
-	}
+	},
+	"license": "MIT"
 }
