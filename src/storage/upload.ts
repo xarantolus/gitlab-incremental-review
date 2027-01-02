@@ -60,15 +60,16 @@ export async function shareExistingProgress(): Promise<void> {
 
 /**
  * Keeps the browser's sync storage up to date; for the background. A sync can overwrite what we added
- * before the other browser saw it, so its changes are checked as well as our own.
+ * before the other browser saw it, so its changes are checked as well as our own. `finished` waits
+ * for the uploads that are under way.
  */
-export function startUploading(): void {
+export function startUploading(): Readonly<{ finished(): Promise<void> }> {
 	const waiting = new Map<MrKey, boolean>();
 	const add = (mrKey: MrKey, isOwnChange: boolean) =>
 		waiting.set(mrKey, isOwnChange || waiting.get(mrKey) === true);
 	let running = false;
-	const run = async () => {
-		if (running) return;
+	let current = Promise.resolve();
+	const uploadWaiting = async () => {
 		running = true;
 		for (const [mrKey, isOwnChange] of waiting) {
 			waiting.delete(mrKey);
@@ -78,12 +79,15 @@ export function startUploading(): void {
 		}
 		running = false;
 	};
+	const run = () => {
+		if (!running) current = uploadWaiting();
+	};
 	browser.storage.local.onChanged.addListener((changes) => {
 		for (const key of Object.keys(changes)) {
 			const mrKey = parseFileKey(key)?.mrKey;
 			if (mrKey) add(mrKey, true);
 		}
-		void run();
+		run();
 	});
 	browser.storage.sync.onChanged.addListener((changes) => {
 		for (const [key, { newValue }] of Object.entries(changes)) {
@@ -91,6 +95,7 @@ export function startUploading(): void {
 			// Without a value it was dropped to make room.
 			if (mrKey && newValue) add(mrKey, false);
 		}
-		void run();
+		run();
 	});
+	return { finished: () => current };
 }

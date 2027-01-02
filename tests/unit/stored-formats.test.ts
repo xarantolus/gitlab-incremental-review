@@ -25,7 +25,13 @@ const key = "https://gitlab.example.com/sub|1|2|3";
 const [a, b] = [path("src/a|1|2|3|.ts"), path("b.ts")];
 const { local, sync } = fakeBrowser.storage;
 const now = Date.parse("2030-01-01T00:00:00.000Z");
-const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
+let uploads: ReturnType<typeof startUploading>;
+const settle = async () => {
+	for (let round = 0; round < 3; round++) {
+		await new Promise((resolve) => setTimeout(resolve));
+		await uploads.finished();
+	}
+};
 const stored = (number: number) => ({
 	headSha: sha(number),
 	diffId: number,
@@ -43,7 +49,7 @@ afterEach(async () => {
 });
 
 it("keeps the way progress is stored and synced", async () => {
-	startUploading();
+	uploads = startUploading();
 	await shareExistingProgress();
 	const store = createReviewStore(mr);
 	await store.markViewed(a, version(1));

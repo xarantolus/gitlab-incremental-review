@@ -33,7 +33,14 @@ const untick = async (file: typeof a, number: number) => {
 	await store.undoViewed(file, version(number).id);
 	await settle();
 };
-const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
+let uploads: ReturnType<typeof startUploading>;
+const settle = async () => {
+	// An upload changes the synced data, which is checked once more.
+	for (let round = 0; round < 3; round++) {
+		await new Promise((resolve) => setTimeout(resolve));
+		await uploads.finished();
+	}
+};
 
 /** The local storage of each browser; only one is running at a time. */
 let browsers: Map<string, Record<string, unknown>>;
@@ -69,7 +76,7 @@ beforeEach(() => {
 	running = "desktop";
 	at(1_900_000_000_000);
 	vi.spyOn(Date, "now").mockImplementation(() => time);
-	startUploading();
+	uploads = startUploading();
 });
 afterEach(async () => {
 	await settle();
