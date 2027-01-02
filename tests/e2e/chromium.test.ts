@@ -553,6 +553,50 @@ describe("incremental changes", { timeout: 40_000 }, () => {
 		expect(await file(page, "b.ts").isVisible()).toBe(false);
 	});
 
+	it("opens the full file against the viewed version, and closes it", async () => {
+		await reviewedOnce();
+		const page = await openIncremental();
+		const a = file(page, "a.ts");
+		await a.getByText("only new: a2").waitFor();
+		expect(await a.getByText("same 3").count()).toBe(0);
+		await a.getByRole("button", { name: "Show full file" }).click();
+		await a.getByText("same 3").waitFor();
+		await a.getByText("only new: a2").waitFor();
+		await a.getByText(/^Since 1 Jan 2030/).waitFor();
+		await a.getByRole("button", { name: "Show changes only" }).click();
+		await a.getByText("same 3").waitFor({ state: "detached" });
+		await a.getByText("only new: a2").waitFor();
+	});
+
+	for (const reason of ["deleted", "generated"] as const)
+		it(`leaves a ${reason} file closed until asked`, async () => {
+			await reviewedOnce();
+			gitlab.collapse("a.ts", reason);
+			gitlab.collapse("c.ts", "large");
+			const page = await openIncremental();
+			const a = file(page, "a.ts");
+			await summary(page).getByText("2 files to review").waitFor();
+			await file(page, "c.ts").waitFor();
+			expect(await a.getByText("only new: a2").count()).toBe(0);
+			expect(
+				gitlab.requests.filter((r) => r.startsWith("/diff_file?")),
+			).toHaveLength(0);
+			await a.getByRole("button", { name: "Show changes" }).click();
+			await a.getByText("only new: a2").waitFor();
+		});
+
+	it("opens changed files that GitLab closed for the size of the merge request", async () => {
+		await reviewedOnce();
+		gitlab.collapse("a.ts", "large");
+		const page = await openIncremental();
+		await file(page, "a.ts").getByText("only new: a2").waitFor();
+		expect(await page.getByText("1 file is collapsed").isVisible()).toBe(false);
+		gitlab.leaveFilesOut();
+		await page.reload();
+		await file(page, "a.ts").getByText("only new: a2").waitFor();
+		expect(await page.getByText("1 file is collapsed").isVisible()).toBe(true);
+	});
+
 	it("names viewed files that no longer differ from the target branch", async () => {
 		gitlab.push({ "a.ts": "a1", "b.ts": "b1" });
 		const page = await openIncremental();

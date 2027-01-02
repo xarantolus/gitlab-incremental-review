@@ -110,6 +110,7 @@ const DiffFile = z.pipe(
 		code_review_id: CodeReviewId,
 		added_lines: z.nullish(z.number()),
 		removed_lines: z.nullish(z.number()),
+		deleted_file: z._default(z.nullable(z.boolean()), false),
 	}),
 	z.transform(
 		(f): ChangedFile => ({
@@ -121,6 +122,7 @@ const DiffFile = z.pipe(
 				typeof f.added_lines === "number" && typeof f.removed_lines === "number"
 					? f.added_lines + f.removed_lines
 					: undefined,
+			deleted: f.deleted_file ?? false,
 		}),
 	),
 );
@@ -135,30 +137,58 @@ function rangeUrl(endpoint: string, { to, since }: Range): URL {
 	return url;
 }
 
-export async function fetchChangedFiles(
+const FileList = z.object({
+	diff_files: z.array(z.unknown()),
+	diffs_stats: z.catch(
+		z.optional(z.object({ real_size: z.string() })),
+		undefined,
+	),
+	overflow: z.catch(z.optional(z.object({ diff_path: z.string() })), undefined),
+});
+
+export type FileList = Readonly<{
+	files: readonly ChangedFile[];
+	/** Whether all files are in the list. Very large merge requests have more than GitLab lists. */
+	isComplete: boolean;
+	/** Where GitLab offers the whole diff when it collapsed files for their number or size. */
+	downloadPath: string | undefined;
+}>;
+
+export async function fetchFileList(
 	app: DiffsApp,
 	range: Range,
 	signal: AbortSignal,
-): Promise<readonly ChangedFile[]> {
-	const body = z
-		.object({ diff_files: z.array(z.unknown()) })
-		.safeParse(await getJson(rangeUrl(app.filesEndpoint, range), signal));
+): Promise<FileList> {
+	const body = FileList.safeParse(
+		await getJson(rangeUrl(app.filesEndpoint, range), signal),
+	);
 	if (!body.success)
 		throw new RequestError(
 			"GitLab sent a file list this extension can't read.",
 		);
-	return body.data.diff_files.map((raw) => {
+	const files = body.data.diff_files.map((raw) => {
 		const file = DiffFile.safeParse(raw);
 		// Skipping a file would look like "nothing to review", so an unreadable one fails the list.
 		if (!file.success)
 			throw new RequestError("GitLab sent a file this extension can't read.");
 		return file.data;
 	});
+	const size = body.data.diffs_stats?.real_size;
+	return {
+		files,
+		isComplete: size !== undefined && !size.endsWith("+"),
+		downloadPath: body.data.overflow?.diff_path,
+	};
 }
+
+export const fetchChangedFiles = async (
+	...request: Parameters<typeof fetchFileList>
+): Promise<readonly ChangedFile[]> => (await fetchFileList(...request)).files;
 
 export function fetchDiffFile(
 	app: DiffsApp,
-	request: Range & Readonly<{ file: ChangedFile; parallel: boolean }>,
+	request: Range &
+		Readonly<{ file: ChangedFile; parallel: boolean; full?: boolean }>,
 	signal: AbortSignal,
 ): Promise<string> {
 	const url = rangeUrl(app.fileEndpoint, request);
@@ -169,6 +199,7 @@ export function fetchDiffFile(
 		String(!app.showWhitespace),
 	);
 	if (request.parallel) url.searchParams.set("view", "parallel");
+	if (request.full) url.searchParams.set("full", "true");
 	return get(url, "text/html", signal, (r) => r.text());
 }
 

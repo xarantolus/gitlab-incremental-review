@@ -79,6 +79,8 @@ export type ChangedFile = Readonly<{
 	codeReviewId: CodeReviewId;
 	/** Added plus removed; undefined if GitLab doesn't say. */
 	changedLines: number | undefined;
+	/** Whether the merge request deletes the file. */
+	deleted: boolean;
 }>;
 
 export type Review = Readonly<{

@@ -5,14 +5,13 @@ type Line = Readonly<{
 	text: string;
 }>;
 
-const CONTEXT = 1;
-
 const linesOf = (text: string | undefined) => text?.split("\n") ?? [];
 
-/** Compares two texts line by line, like `git diff` with one line around each change. */
+/** Compares two texts line by line, like `git diff` with a few lines around each change. */
 export function diffSections(
 	before: string | undefined,
 	after: string | undefined,
+	context = 1,
 ): readonly (readonly Line[])[] {
 	const a = linesOf(before);
 	const b = linesOf(after);
@@ -38,7 +37,7 @@ export function diffSections(
 	let last = Number.NEGATIVE_INFINITY;
 	lines.forEach((line, index) => {
 		const near = lines
-			.slice(Math.max(0, index - CONTEXT), index + CONTEXT + 1)
+			.slice(Math.max(0, index - context), index + context + 1)
 			.some((l) => l.kind !== "same");
 		if (!near) return;
 		if (index === last + 1) sections.at(-1)?.push(line);

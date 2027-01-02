@@ -12,12 +12,16 @@ import {
 	ADDED_CELL,
 	ANY_VIEWED_CHECKBOX,
 	DIFF_FILE,
+	DIFFS_APP,
 	DIFFS_LIST,
 	FILE_HEADER,
+	FILE_MENU_ITEMS,
+	GENERATED_FILES_HELP,
 	HUNK_HEADER,
 	LINE_NUMBER,
 	NEW_POSITION_CELL,
 	REMOVED_CELL,
+	SHOW_CHANGES_BUTTON,
 	VIEWED_ATTRIBUTE,
 	VIEWED_CHECKBOX,
 } from "./hooks.ts";
@@ -48,6 +52,30 @@ export const diffElement = (list: HTMLElement, hash: FileHash) =>
 
 export const isParallel = (element: HTMLElement) =>
 	fileData(element)?.viewer.includes("parallel") ?? false;
+
+const MenuItem = z.object({
+	extraAttrs: z.object({ "data-full": z.literal(true) }),
+});
+
+/** Whether GitLab shows the whole file, because the user chose that in the file's menu. */
+export function isFullFile(element: HTMLElement): boolean {
+	try {
+		const raw = element.querySelector(FILE_MENU_ITEMS)?.textContent;
+		const items = z.array(z.unknown()).safeParse(JSON.parse(raw ?? "[]")).data;
+		return items?.some((item) => MenuItem.safeParse(item).success) ?? false;
+	} catch {
+		return false;
+	}
+}
+
+/** Whether GitLab keeps a file closed for what it is, not because the merge request is large. */
+export const isCollapsedOnPurpose = (element: HTMLElement, file: ChangedFile) =>
+	element.querySelector(SHOW_CHANGES_BUTTON) !== null &&
+	(file.deleted || element.querySelector(GENERATED_FILES_HELP) !== null);
+
+/** GitLab's notice that it collapsed files, which offers the whole diff as a download. */
+export const collapsedNoticeSelector = (downloadPath: string) =>
+	`${DIFFS_APP} .gl-alert:has(a[href="${CSS.escape(downloadPath)}"])`;
 
 /** Puts a note under the file's header, where it stays visible while the file is collapsed. */
 export function addNote(element: HTMLElement, note: HTMLElement): void {

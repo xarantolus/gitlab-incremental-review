@@ -3,6 +3,8 @@ import { createServer } from "node:http";
 import { diffSections, diffTable, patchText } from "./fake-diff.ts";
 
 type Files = Readonly<Record<string, string>>;
+/** Why GitLab shows a file without its changes at first. */
+type Collapsed = "deleted" | "generated" | "large";
 type Failure = Readonly<{ status: number; headers?: Record<string, string> }>;
 
 const sha1 = (text: string) => createHash("sha1").update(text).digest("hex");
@@ -32,6 +34,17 @@ customElements.define("diff-file-mounted", class extends HTMLElement {
       localStorage.setItem(store, JSON.stringify(box.checked ? [...ids(), id] : ids().filter((i) => i !== id)));
     });
   }
+});
+document.addEventListener("click", async ({ target }) => {
+  const action = target.dataset?.click;
+  if (action !== "showChanges" && action !== "showFullFile") return;
+  const file = target.closest("diff-file");
+  const { diff_file_endpoint } = JSON.parse(document.querySelector("[data-rapid-diffs]").dataset.appData);
+  const url = new URL(diff_file_endpoint, location.origin);
+  url.searchParams.set("new_path", JSON.parse(file.dataset.fileData).new_path);
+  if (action === "showFullFile") url.searchParams.set("full", String(target.textContent === "Show full file"));
+  const html = await (await fetch(url)).text();
+  file.replaceWith(new DOMParser().parseFromString(html, "text/html").body.firstChild);
 });
 // Like GitLab, only the first file is in the page; the others are streamed in later.
 setTimeout(() => {
@@ -71,6 +84,8 @@ export async function startFakeGitlab(
 	} = options;
 	const versions: Files[] = [];
 	let listLimit = Number.POSITIVE_INFINITY;
+	let listIsComplete = true;
+	const collapsed = new Map<string, Collapsed>();
 	const failures = new Map<string, Failure[]>();
 	const requests: string[] = [];
 	const threads: { path: string; resolved: boolean }[] = [];
@@ -91,17 +106,45 @@ export async function startFakeGitlab(
 		return Object.entries(now).filter(([path, text]) => before[path] !== text);
 	};
 
-	const sectionsOf = (path: string, text: string, to: number, since = base) => {
+	const sectionsOf = (
+		path: string,
+		text: string,
+		to: number,
+		since = base,
+		full = false,
+	) => {
 		const then =
 			since === base
 				? bases[to - 1]
 				: versions[versions.findIndex((_, i) => head(i + 1) === since)];
-		return diffSections(contentOf(then?.[path]), contentOf(text));
+		return diffSections(
+			contentOf(then?.[path]),
+			contentOf(text),
+			full ? Number.POSITIVE_INFINITY : undefined,
+		);
 	};
 
-	const diffFile = (path: string, text: string, to: number, since = base) => {
+	const noPreview = (reason: Collapsed) =>
+		`<div class="rd-no-preview"><p>${{ deleted: "File deleted.", generated: 'Generated files are collapsed by default. <a href="/help/changes.md#collapse-generated-files">Learn more.</a>', large: "Preview size limit exceeded, changes collapsed." }[reason]}</p><button data-click="showChanges">Show changes</button></div>`;
+
+	const diffFile = (
+		path: string,
+		text: string,
+		to: number,
+		since = base,
+		{
+			full = false,
+			closed,
+		}: { full?: boolean; closed?: Collapsed | undefined } = {},
+	) => {
 		const id = sha1(path + text);
-		const rows = diffTable(sectionsOf(path, text, to, since));
+		const rows = diffTable(sectionsOf(path, text, to, since, full));
+		const menu = [
+			{
+				text: full ? "Show changes only" : "Show full file",
+				extraAttrs: { "data-click": "showFullFile", "data-full": full },
+			},
+		];
 		const data = {
 			viewer: "text_inline",
 			old_path: path,
@@ -111,8 +154,9 @@ export async function startFakeGitlab(
 		};
 		return `<diff-file id="${sha1(path)}" data-code-review-id="${id}" data-file-data="${escapeHtml(JSON.stringify(data))}">
 <article><div class="sticky"><header data-testid="rd-diff-file-header"><button class="toggle" aria-label="Show file contents"></button><h3>${escapeHtml(path)}</h3>
-<label><input type="checkbox" data-viewed-checkbox disabled>Viewed</label></header></div>
-<div data-file-body>${since === base ? "" : `<pre>only new: ${escapeHtml(text)}</pre>`}${rows}</div></article>
+<label><input type="checkbox" data-viewed-checkbox disabled>Viewed</label>
+<span class="menu"><script type="application/json">${JSON.stringify(menu)}</script><button data-click="showFullFile">${menu[0]?.text}</button></span></header></div>
+<div data-file-body>${closed ? noPreview(closed) : `${since === base ? "" : `<pre>only new: ${escapeHtml(text)}</pre>`}${rows}`}</div></article>
 <diff-file-mounted></diff-file-mounted></diff-file>`;
 	};
 
@@ -137,7 +181,9 @@ export async function startFakeGitlab(
 			},
 		};
 		const list = changed(latest)
-			.map(([path, text]) => diffFile(path, text, latest))
+			.map(([path, text]) =>
+				diffFile(path, text, latest, base, { closed: collapsed.get(path) }),
+			)
 			.map((html) =>
 				commit ? html.replaceAll(head(latest), sha1(commit)) : html,
 			);
@@ -146,7 +192,7 @@ export async function startFakeGitlab(
 				`<div data-file-row="${sha1(path)}">${escapeHtml(path)}</div>`,
 		);
 		return `<!doctype html><html><head><title>Shop</title>
-<style>.sticky, label { position: relative } label { z-index: 1 }
+<style>.sticky, label, .menu { position: relative } label, .menu { z-index: 1 }
 /* GitLab stretches the button that opens a file over everything in its header. */
 .toggle::after { content: ""; position: absolute; inset: 0 }</style>
 <script>window.gon={};gon.relative_url_root="${root}";gon.current_user_id=11;</script></head>
@@ -157,7 +203,7 @@ export async function startFakeGitlab(
 <div id="diffs">${
 			rapidDiffs
 				? `<article data-rapid-diffs data-app-data="${escapeHtml(JSON.stringify(appData))}">
-<nav class="mr-tree-list">${rows.join("")}</nav><div data-diffs-list>${list[0] ?? ""}</div></article>
+<nav class="mr-tree-list">${rows.join("")}</nav>${[...collapsed.values()].includes("large") ? `<div class="gl-alert">1 file is collapsed <a href="${mrPath}.diff">Plain diff</a></div>` : ""}<div data-diffs-list>${list[0] ?? ""}</div></article>
 <template id="streamed">${list.slice(1).join("")}</template>
 <script>${PAGE_SCRIPT}</script>`
 				: "An older Changes page"
@@ -186,11 +232,22 @@ export async function startFakeGitlab(
 					new_path: path,
 					file_hash: sha1(path),
 					code_review_id: sha1(path + text),
+					deleted_file: collapsed.get(path) === "deleted",
 					added_lines: lines.filter((l) => l.kind === "added").length,
 					removed_lines: lines.filter((l) => l.kind === "removed").length,
 				};
 			});
-			return answer("application/json", JSON.stringify({ diff_files }));
+			const size = String(diff_files.length);
+			return answer(
+				"application/json",
+				JSON.stringify({
+					diff_files,
+					diffs_stats: { real_size: listIsComplete ? size : `${size}+` },
+					...(collapsed.size
+						? { overflow: { diff_path: `${mrPath}.diff` } }
+						: {}),
+				}),
+			);
 		}
 		if (
 			url.pathname === `${root}/api/v4/projects/5/merge_requests/7/discussions`
@@ -224,7 +281,12 @@ export async function startFakeGitlab(
 				([path]) => path === url.searchParams.get("new_path"),
 			);
 			if (match)
-				return answer("text/html", diffFile(match[0], match[1], to, since));
+				return answer(
+					"text/html",
+					diffFile(match[0], match[1], to, since, {
+						full: url.searchParams.get("full") === "true",
+					}),
+				);
 		}
 		const version =
 			/\/api\/v4\/projects\/5\/merge_requests\/7\/versions\/(\d+)$/.exec(
@@ -292,6 +354,13 @@ export async function startFakeGitlab(
 		/** GitLab stops comparing versions after some number of files, without saying so. */
 		cutComparisonsTo: (count: number) => {
 			listLimit = count;
+		},
+		/** GitLab shows the file without its changes until they are asked for. */
+		collapse: (path: string, reason: Collapsed) =>
+			void collapsed.set(path, reason),
+		/** The merge request has more files than GitLab lists. */
+		leaveFilesOut: () => {
+			listIsComplete = false;
 		},
 		failNext: (route: string, ...answers: Failure[]) =>
 			void failures.set(route, answers),

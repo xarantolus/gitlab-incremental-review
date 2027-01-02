@@ -21,10 +21,13 @@ import {
 import { messageOf } from "./errors.ts";
 import {
 	addNote,
+	collapsedNoticeSelector,
 	diffElement,
 	diffList,
 	fileSelector,
 	hasKnownFiles,
+	isCollapsedOnPurpose,
+	isFullFile,
 	isParallel,
 	linesIn,
 	markTargetLines,
@@ -39,6 +42,7 @@ import type { MergeRequestPage } from "./gitlab/page.ts";
 import {
 	fetchChangedFiles,
 	fetchDiffFile,
+	fetchFileList,
 	fetchHead,
 	fetchOpenThreads,
 	fetchPatches,
@@ -89,6 +93,7 @@ export function startIncrementalView(options: {
 	const patches = new Map<DiffId, Patches>();
 	let isFirstLook = true;
 	let files: readonly ChangedFile[] | undefined;
+	let collapsedNotice: string | undefined;
 	let state: ReviewState | undefined;
 	let openThreads: ReadonlyMap<FileHash, number> = new Map();
 	let showHidden = false;
@@ -150,7 +155,11 @@ export function startIncrementalView(options: {
 		return parsed;
 	};
 
-	const loadDiff = async (s: FileState, element: HTMLElement) => {
+	const loadDiff = async (
+		s: FileState,
+		element: HTMLElement,
+		full: boolean,
+	) => {
 		const wanted = wantedDiff(s);
 		const { hash } = s.file;
 		failed.get(hash)?.remove();
@@ -166,6 +175,7 @@ export function startIncrementalView(options: {
 					to: latest.id,
 					file: source,
 					parallel,
+					full,
 					...(s.kind === "changed" ? { since: s.since.headSha } : {}),
 				},
 				signal,
@@ -181,18 +191,25 @@ export function startIncrementalView(options: {
 			if (!parsed)
 				throw new Error("GitLab sent a diff this extension can't read.");
 			if (s.kind === "changed") {
-				const hiddenLines = s.findTargetLines
-					? markTargetLines(parsed.element, s.findTargetLines)
-					: undefined;
+				const hiddenLines =
+					s.findTargetLines && !full
+						? markTargetLines(parsed.element, s.findTargetLines)
+						: undefined;
 				addNote(parsed.element, changesNote(s, parsed.element, hiddenLines));
-				const length = lengthOf(parsed.element, s.change);
-				const changes = length && length - (hiddenLines ?? 0);
-				parsed =
-					(await loadShorterDiff(s, changes, { parallel, reviewId })) ?? parsed;
+				if (!full) {
+					const length = lengthOf(parsed.element, s.change);
+					const changes = length && length - (hiddenLines ?? 0);
+					parsed =
+						(await loadShorterDiff(s, changes, { parallel, reviewId })) ??
+						parsed;
+				}
 			}
 			if (!element.isConnected || element.dataset.girPending !== wanted) return;
 			parsed.element.dataset.girDiff = wanted;
+			const hadFocus = element.contains(document.activeElement);
 			element.replaceWith(parsed.nodes);
+			if (hadFocus)
+				parsed.element.querySelector("button")?.focus({ preventScroll: true });
 		} catch (error) {
 			if (signal.aborted || !element.isConnected) return;
 			const box = el(
@@ -200,7 +217,7 @@ export function startIncrementalView(options: {
 				CLASS.fileFailed,
 				el("strong", "", s.file.newPath),
 				`could not be loaded. ${messageOf(error)}`,
-				button("Retry", () => void loadDiff(s, element)),
+				button("Retry", () => void loadDiff(s, element, full)),
 			);
 			box.setAttribute("role", "alert");
 			failed.set(hash, box);
@@ -225,11 +242,15 @@ export function startIncrementalView(options: {
 		const hidden = showHidden ? [] : state.files.filter(isHidden);
 		const each = (selector: (hash: FileHash) => string) =>
 			hidden.map(({ file }) => selector(file.hash)).join(",");
+		const noticeRule = collapsedNotice
+			? `${collapsedNoticeSelector(collapsedNotice)}{display:none !important}`
+			: "";
 		// GitLab gives each row of its file tree a fixed position, so removing rows would leave gaps.
-		const rule = hidden.length
+		const fileRule = hidden.length
 			? `${each(fileSelector)}{display:none !important}
 ${each(treeRowSelector)}{opacity:0.4;pointer-events:none}`
 			: "";
+		const rule = noticeRule + fileRule;
 		if (hiding.textContent !== rule) hiding.textContent = rule;
 
 		const container = list();
@@ -239,10 +260,16 @@ ${each(treeRowSelector)}{opacity:0.4;pointer-events:none}`
 			if (!element) continue;
 			showThreadNote(s, element);
 			if (s.kind === "unchanged") continue;
-			const wanted = wantedDiff(s);
-			const current =
-				element.dataset.girPending ?? element.dataset.girDiff ?? FULL;
-			if (current !== wanted) void loadDiff(s, element);
+			const ours = element.dataset.girPending ?? element.dataset.girDiff;
+			if ((ours ?? FULL) === wantedDiff(s)) continue;
+			// An old tick would make the file look viewed, so then our own diff replaces it.
+			if (
+				!ours &&
+				isCollapsedOnPurpose(element, s.file) &&
+				!ticks.shownIds().has(s.file.codeReviewId)
+			)
+				continue;
+			void loadDiff(s, element, !ours && isFullFile(element));
 		}
 	};
 
@@ -358,11 +385,13 @@ ${each(treeRowSelector)}{opacity:0.4;pointer-events:none}`
 
 	const compute = async () => {
 		if (!files) {
-			const [changedFiles, threads] = await Promise.all([
-				fetchChangedFiles(app, { to: latest.id }, signal),
+			const [fileList, threads] = await Promise.all([
+				fetchFileList(app, { to: latest.id }, signal),
 				loadOpenThreads(),
 			]);
-			files = changedFiles;
+			files = fileList.files;
+			// Each collapsed file says so itself, and GitLab counts files that are hidden or open here.
+			if (fileList.isComplete) collapsedNotice = fileList.downloadPath;
 			openThreads = countOpenThreads(files, threads);
 		}
 		const decide = async () => {

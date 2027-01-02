@@ -17,6 +17,11 @@ export const ADDED_CELL = '[data-change="added"]';
 export const NEW_POSITION_CELL = '[data-position="new"]';
 export const LINE_NUMBER = "[data-line-number]";
 
+export const SHOW_CHANGES_BUTTON = '[data-click="showChanges"]';
+/** GitLab explains with this link why a generated file is collapsed. */
+export const GENERATED_FILES_HELP = 'a[href*="#collapse-generated-files"]';
+export const FILE_MENU_ITEMS = `${FILE_HEADER} script[type="application/json"]`;
+
 export const VIEWED_ATTRIBUTE = "data-viewed";
 export const VIEWED_CHECKBOX = "[data-viewed-checkbox]";
 /** Several marks, so that a click is still noticed when GitLab renames one of them. */

@@ -8,6 +8,7 @@ GitLab Incremental Review is an unofficial browser extension for Chromium-based 
 - Never more to read than in GitLab: if a file's whole diff is shorter than the changes since your last look, you see that instead
 - Files without new changes are hidden, and dimmed in the file tree
 - Unchanged files with open threads stay visible, collapsed
+- In large merge requests, changed files are open even where GitLab collapses them; deleted and generated files stay collapsed until you open them
 - Works with stacked merge requests: updating or merging the one below doesn't bring back files the author of this one left alone
 - Comments, review drafts, suggestions and threads are GitLab's own and end up on the right lines
 - Works on gitlab.com and self-hosted instances, with separate progress for each
